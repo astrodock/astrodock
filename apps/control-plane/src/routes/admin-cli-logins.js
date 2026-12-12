@@ -40,12 +40,12 @@ router.post('/:code/approve', reauthLimiter, async (req, res) => {
     if (!row) return;
     const [user] = await db.select().from(schema.users).where(eq(schema.users.id, req.auth.sub)).limit(1);
     if (!user) return res.status(401).json({ error: 'Account not found' });
-    const { kind, slug, passkeyResponse, totp } = req.body || {};
+    const { kind, slug, appAllowance, passkeyResponse, totp } = req.body || {};
     if (!await strongFactor.verify(user, { passkeyResponse, totp }, `cli:${row.userCode}`)) {
       return res.status(401).json({ error: 'Confirm with your passkey or a code from your authenticator app.', code: 'proof_required' });
     }
     const updated = await cliLogin.approve(row, {
-      user, kind, slug, canCreateApps: callerHasScope(req.auth, 'apps:write')
+      user, kind, slug, appAllowance, canCreateApps: callerHasScope(req.auth, 'apps:write')
     });
     res.json({ login: await cliLogin.describe(updated) });
   } catch (err) { res.status(err.status || 500).json({ error: err.message }); }

@@ -29,7 +29,7 @@ const J = async (m, u, b, tok, headers = {}) => {
 };
 
 const EMAILS = ['own@hosted.test', 'view@hosted.test', 'end@hosted.test', 'other@hosted.test', 'adm@hosted.test'];
-const SLUGS = ['hs-one', 'hs-two', 'hs-new', 'hs-made'];
+const SLUGS = ['hs-one', 'hs-two', 'hs-new', 'hs-made', 'hs-al1', 'hs-al2', 'hs-al3', 'hs-cb'];
 async function cleanup() {
   await db.delete(schema.apps).where(inArray(schema.apps.slug, SLUGS));
   await db.delete(schema.users).where(inArray(schema.users.email, EMAILS));
@@ -123,6 +123,10 @@ await t('it is bound to the exact request', async () => {
 await t('the same key repeating the same request goes through', async () => {
   const r = await J('POST', '/admin/apps/apply', { manifest: manifest('hs-new') }, ACCT, { 'X-Astrodock-Approval': AP.id });
   A(r.s === 201, `${r.s} ${JSON.stringify(r.d)}`);
+  A(r.d.accessGrantedTo === 'own@hosted.test', `the approver can sign in to it: ${JSON.stringify(r.d.accessGrantedTo)}`);
+  const [u] = await db.select().from(schema.users).where(eq(schema.users.id, owner.id));
+  A((u.appAccess || []).includes('hs-new'), 'access recorded');
+  A((r.d.redirectUris || []).some((x) => x.endsWith('hs-new.localhost/api/auth/callback')), `default callback registered: ${JSON.stringify(r.d.redirectUris)}`);
 });
 await t('and the approval is spent', async () => {
   await db.delete(schema.apps).where(eq(schema.apps.slug, 'hs-new'));
@@ -361,6 +365,88 @@ await t('an expired sign-in cannot be approved or collected', async () => {
   A(a.s === 409, 'got ' + a.s);
   const r = await J('POST', '/cli/login/poll', { deviceCode: s.d.deviceCode, codeVerifier: k.verifier });
   A(r.s === 410 && r.d.status === 'expired');
+});
+
+console.log('\nnew apps approved up front');
+const accountLogin = async (body) => {
+  const k = pkce();
+  const s = await J('POST', '/cli/login/start', { codeChallenge: k.challenge, clientPublicKey: k.publicKey, client: { hostname: 'phone-agent' } });
+  const a = await J('POST', `/admin/cli-logins/${s.d.userCode}/approve`, { ...body, totp: await code() }, OWN);
+  if (a.s !== 200) return { approve: a };
+  const r = await J('POST', '/cli/login/poll', { deviceCode: s.d.deviceCode, codeVerifier: k.verifier });
+  return { approve: a, poll: r, token: unseal(r.d, k).token };
+};
+await t('a one-app key cannot be given new apps', async () => {
+  const { approve } = await accountLogin({ kind: 'app', slug: 'hs-one', appAllowance: 2 });
+  A(approve.s === 400, `${approve.s} ${JSON.stringify(approve.d)}`);
+});
+await t('more than the most allowed is refused', async () => {
+  const { approve } = await accountLogin({ kind: 'account', appAllowance: 11 });
+  A(approve.s === 400, `${approve.s} ${JSON.stringify(approve.d)}`);
+});
+let AL;
+await t('an every-app key can be given new apps, and says how many it has', async () => {
+  const r = await accountLogin({ kind: 'account', appAllowance: 2 });
+  A(r.approve.s === 200 && r.approve.d.login.appAllowance === 2, JSON.stringify(r.approve.d));
+  A(r.poll.d.appAllowance === 2, JSON.stringify(r.poll.d));
+  AL = r.token;
+  const me = await J('GET', '/whoami', null, AL);
+  A(me.d.appAllowance === 2 && me.d.authorizedById === owner.id, JSON.stringify(me.d));
+});
+await t('it creates a new app without asking, and the person who allowed it can sign in to it', async () => {
+  const r = await J('POST', '/admin/apps/apply', { manifest: manifest('hs-al1') }, AL);
+  A(r.s === 201 && r.d.allowanceLeft === 1, `${r.s} ${JSON.stringify(r.d)}`);
+  A(r.d.accessGrantedTo === 'own@hosted.test', JSON.stringify(r.d.accessGrantedTo));
+  const [u] = await db.select().from(schema.users).where(eq(schema.users.id, owner.id));
+  A((u.appAccess || []).includes('hs-al1'), 'access recorded');
+});
+await t('a create that fails gives the new app back', async () => {
+  const r = await J('POST', '/admin/apps/apply', { manifest: { ...manifest('hs-al2'), subdomain: 'admin' } }, AL);
+  A(r.s === 400, `${r.s} ${JSON.stringify(r.d)}`);
+  A((await J('GET', '/whoami', null, AL)).d.appAllowance === 1, 'still one left');
+});
+await t('applying an app that exists spends nothing', async () => {
+  const r = await J('POST', '/admin/apps/apply', { manifest: manifest('hs-al1') }, AL);
+  A(r.s === 200, `${r.s} ${JSON.stringify(r.d)}`);
+  A((await J('GET', '/whoami', null, AL)).d.appAllowance === 1, 'still one left');
+});
+await t('the last one is spent, then it asks again', async () => {
+  const r = await J('POST', '/admin/apps/apply', { manifest: manifest('hs-al2') }, AL);
+  A(r.s === 201 && r.d.allowanceLeft === 0, `${r.s} ${JSON.stringify(r.d)}`);
+  const ask = await J('POST', '/admin/apps/apply', { manifest: manifest('hs-al3') }, AL);
+  A(ask.s === 403 && ask.d.code === 'approval_required', `${ask.s} ${JSON.stringify(ask.d)}`);
+});
+await t('the allowance shows on the key list', async () => {
+  const r = await J('GET', '/admin/tokens', null, OWN);
+  A(r.d.tokens.some((tk) => tk.name.includes('phone-agent') && tk.appAllowance === 0), 'listed');
+});
+
+console.log('\nsign-in callbacks from app.json');
+await t('declared callbacks are registered, paths on the app\'s own address', async () => {
+  const m = { ...manifest('hs-cb'), auth: { mode: 'platform', redirectUris: ['/auth/done', 'http://localhost:5173/api/auth/callback'] } };
+  const r = await J('POST', '/admin/apps', { slug: 'hs-cb', name: 'cb', subdomain: 'hs-cb' }, OWN);
+  A(r.s === 201, `${r.s} ${JSON.stringify(r.d)}`);
+  const a = await J('POST', '/admin/apps/apply', { manifest: m }, OWN);
+  A(a.s === 200, `${a.s} ${JSON.stringify(a.d)}`);
+  const list = (await J('GET', '/admin/apps/hs-cb/redirect-uris', null, OWN)).d.uris.map((u) => u.uri);
+  A(list.includes('http://hs-cb.localhost/auth/done') && list.includes('http://localhost:5173/api/auth/callback'), JSON.stringify(list));
+  const again = await J('POST', '/admin/apps/apply', { manifest: m }, OWN);
+  A(again.d.redirectUris.length === 0, 'nothing added twice');
+});
+await t('a callback that cannot be registered is reported, and the apply still succeeds', async () => {
+  const m = { ...manifest('hs-cb'), auth: { mode: 'platform', redirectUris: ['http://example.com/cb'] } };
+  const a = await J('POST', '/admin/apps/apply', { manifest: m }, OWN);
+  A(a.s === 200 && /not registered/.test(a.d.redirectUris[0]), `${a.s} ${JSON.stringify(a.d)}`);
+});
+
+console.log('\nprotections only a person can turn off');
+await t('a key with settings:write cannot turn agent approvals off', async () => {
+  const PLAT = (await J('POST', '/admin/tokens', { name: 'plat', preset: 'platform' }, OWN)).d.token;
+  A(PLAT, 'made a platform key');
+  const r = await J('PATCH', '/admin/settings', { updates: { 'security.agent_approvals': 'off' } }, PLAT);
+  A(r.s === 403, `${r.s} ${JSON.stringify(r.d)}`);
+  const mfa = await J('PATCH', '/admin/settings', { updates: { 'security.require_mfa': 'off' } }, PLAT);
+  A(mfa.s === 403, `${mfa.s} ${JSON.stringify(mfa.d)}`);
 });
 
 console.log('\nresource caps');

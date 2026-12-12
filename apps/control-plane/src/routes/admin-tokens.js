@@ -52,6 +52,7 @@ router.get('/', async (req, res) => {
     expiresAt: schema.apiTokens.expiresAt, revokedAt: schema.apiTokens.revokedAt,
     authorizedByUserId: schema.apiTokens.authorizedByUserId,
     createdByTokenId: schema.apiTokens.createdByTokenId,
+    appAllowance: schema.apiTokens.appAllowance,
     createdAt: schema.apiTokens.createdAt
   }).from(schema.apiTokens).orderBy(desc(schema.apiTokens.createdAt));
 

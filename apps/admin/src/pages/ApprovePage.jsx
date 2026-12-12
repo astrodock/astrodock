@@ -36,6 +36,7 @@ function Details({ a }) {
         <Row label="File Storage">{d.storage || 'none'}</Row>
         {d.githubRepo && <Row label="Repository">{d.githubRepo}</Row>}
         {Array.isArray(d.env) && <Row label="Settings It Needs">{d.env.length ? d.env.map((v) => v.key).join(', ') : 'None'}</Row>}
+        <Row label="Your Access">Approving also lets you sign in to it.</Row>
       </>
     );
   }

@@ -161,8 +161,43 @@ async function applyManifest(manifest, { prune = false } = {}) {
 
   await syncReservedRows(app);
   await syncDeclaredRows(app, manifest.env || [], prune);
+  const redirectUris = await syncRedirectUris(app, manifest, created);
 
-  return { app, created, appSecret: appSecretPlain };
+  return { app, created, appSecret: appSecretPlain, redirectUris };
+}
+
+// Where platform sign-in may send people back (lib/oauth). Declared in app.json
+// as paths on the app's own address, or full URLs (https, or http on
+// localhost). A new app that declares none gets /api/auth/callback, the path
+// the starter app and @astrodock/auth-client use. Additive: a callback someone
+// added by hand is never removed here.
+const DEFAULT_CALLBACK = '/api/auth/callback';
+
+async function syncRedirectUris(app, manifest, created) {
+  if ((manifest.auth?.mode || 'platform') !== 'platform') return [];
+  const declared = Array.isArray(manifest.auth?.redirectUris) ? manifest.auth.redirectUris : null;
+  const wanted = declared || (created ? [DEFAULT_CALLBACK] : []);
+  if (!wanted.length) return [];
+  const oauth = require('./oauth');
+  const origin = config.isConfigured()
+    ? `${config.tlsMode === 'off' ? 'http' : 'https'}://${app.subdomain}.${config.baseDomain}`
+    : null;
+  const have = new Set((await oauth.listRedirectUris(app.id)).map((r) => oauth.normalizeUri(r.uri)));
+  const added = [];
+  for (const entry of wanted) {
+    const uri = String(entry).startsWith('/') ? (origin ? origin + entry : null) : String(entry);
+    if (!uri || have.has(oauth.normalizeUri(uri))) continue;
+    // Reported, not thrown: by now the app exists, and a callback that cannot be
+    // registered should not make the whole apply look like it failed.
+    try {
+      const row = await oauth.addRedirectUri(app.id, uri);
+      have.add(oauth.normalizeUri(row.uri));
+      added.push(row.uri);
+    } catch (err) {
+      added.push(`${uri} (not registered: ${err.message})`);
+    }
+  }
+  return added;
 }
 
 module.exports = { applyManifest, nextPort };

@@ -20,7 +20,7 @@
 // People acting through the dashboard are not asked. They are the approval.
 
 const crypto = require('crypto');
-const { and, eq, gt, desc, inArray } = require('drizzle-orm');
+const { and, eq, gt, desc, inArray, sql } = require('drizzle-orm');
 const config = require('../config');
 const { db, schema } = require('../db');
 const { getSetting } = require('./settings');
@@ -91,6 +91,57 @@ function requiredBody(row, extra = {}) {
   };
 }
 
+// The person approving is usually not looking at the dashboard when an agent
+// asks: they are on their phone, talking to the agent. So a new request is sent
+// to them as well as shown in the dashboard: an email to each owner, and a push
+// to the operators' phones, each with the link. Best effort: a request that
+// cannot be delivered still waits in the dashboard.
+async function notifyApprovers({ subject, text, link }) {
+  try {
+    const owners = await db.select({ email: schema.users.email }).from(schema.users)
+      .where(and(eq(schema.users.operatorRole, 'owner'), eq(schema.users.isActive, true)));
+    const { sendEmail } = require('./email');
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const html = `<p>${esc(text)}</p>`
+      + (link ? `<p><a href="${esc(link)}">${esc(link)}</a></p>` : '')
+      + '<p style="color:#888;font-size:12px">Astrodock</p>';
+    await Promise.all(owners.map((o) => sendEmail({ to: o.email, subject, html }).catch(() => null)));
+  } catch { /* the dashboard still has it */ }
+  try {
+    await require('./push').alertUsers('operators', { title: subject, body: link ? `${text} ${link}` : text });
+  } catch { /* no phones registered, or no relay */ }
+}
+
+// A key the person gave some new apps up front (`astrodock login`, "Every App")
+// spends one here instead of asking. Spent conditionally, so two requests racing
+// on the last one cannot both get through.
+async function spendAllowance(req, { summary, details }) {
+  const auth = req.auth;
+  const [left] = await db.update(schema.apiTokens)
+    .set({ appAllowance: sql`${schema.apiTokens.appAllowance} - 1` })
+    .where(and(eq(schema.apiTokens.id, auth.id), gt(schema.apiTokens.appAllowance, 0)))
+    .returning({ appAllowance: schema.apiTokens.appAllowance });
+  if (!left) return null;
+  const message = `Access key "${auth.name}" used one of its approved new apps: ${summary}. `
+    + `${left.appAllowance} left.`;
+  await emitEvent({
+    category: 'audit', type: 'approval.allowance_used', severity: 'info',
+    message, actorType: 'token', actor: auth.name || 'token', ip: req.ip || '',
+    meta: { details, left: left.appAllowance }
+  }).catch(() => {});
+  await notifyApprovers({ subject: `Astrodock: ${summary}`, text: message, link: null });
+  return left.appAllowance;
+}
+
+/** Give back an allowance spent on a request that then created nothing. */
+async function refundAllowance(req) {
+  if (!req.preapproved || !req.auth || req.auth.type !== 'token') return;
+  req.preapproved = false;
+  await db.update(schema.apiTokens)
+    .set({ appAllowance: sql`${schema.apiTokens.appAllowance} + 1` })
+    .where(eq(schema.apiTokens.id, req.auth.id)).catch(() => {});
+}
+
 /**
  * Decide whether a key's request may go ahead.
  * Returns { ok: true } or { status, body } to send instead.
@@ -131,6 +182,11 @@ async function gate(req, { kind, scope, summary, details = {} }) {
     return { ok: true, approval: row };
   }
 
+  if (kind === 'app.create') {
+    const left = await spendAllowance(req, { summary, details });
+    if (left !== null) return { ok: true, preapproved: true, allowanceLeft: left };
+  }
+
   // The same key asking the same thing again gets the same approval back, so an
   // agent retrying in a loop does not fill the dashboard with copies.
   const [existing] = await db.select().from(schema.approvals)
@@ -160,6 +216,11 @@ async function gate(req, { kind, scope, summary, details = {} }) {
     actorType: 'token', actor: auth.name || 'token', targetType: 'approval', targetId: row.id, ip: req.ip || '',
     meta: { kind, details }
   }).catch(() => {});
+  await notifyApprovers({
+    subject: `Approve: ${row.summary}`,
+    text: `Your agent (key "${auth.name}") is asking: ${row.summary}. Approve it with your passkey or authenticator code.`,
+    link: approvalUrl(row.id)
+  });
 
   return { status: 403, body: requiredBody(row) };
 }
@@ -178,6 +239,8 @@ function requireApproval({ kind, scope, describe }) {
       const verdict = await gate(req, { kind, scope, ...d });
       if (verdict.ok) {
         req.approval = verdict.approval || null;
+        req.preapproved = !!verdict.preapproved;
+        if (verdict.preapproved) req.allowanceLeft = verdict.allowanceLeft;
         return next();
       }
       return res.status(verdict.status).json(verdict.body);
@@ -219,7 +282,37 @@ async function decide(row, { approve, user }) {
   return updated;
 }
 
+/**
+ * Who should be able to sign in to an app a key just created: the person who
+ * approved creating it, or, when the key spent one of its pre-approved new apps,
+ * the person who gave it that allowance. Nobody when approvals are switched off,
+ * because then no person took part. Returns that account's email, or null.
+ */
+async function grantCreatorAccess(req, slug) {
+  if (!req.auth || req.auth.type !== 'token') return null;
+  const userId = req.approval?.decidedByUserId || (req.preapproved ? req.auth.authorizedByUserId : null);
+  return grantAccess(userId, slug);
+}
+
+async function grantAccess(userId, slug) {
+  if (!userId || !slug) return null;
+  const [user] = await db.select().from(schema.users).where(eq(schema.users.id, userId)).limit(1);
+  if (!user || !user.isActive) return null;
+  const access = new Set(Array.isArray(user.appAccess) ? user.appAccess : []);
+  if (!access.has(slug)) {
+    access.add(slug);
+    await db.update(schema.users).set({ appAccess: [...access], updatedAt: new Date() }).where(eq(schema.users.id, user.id));
+    await emitEvent({
+      category: 'audit', type: 'user.access_granted', severity: 'info',
+      message: `${user.email} can sign in to "${slug}", which they approved creating`,
+      actorType: 'system', actor: 'approval', targetType: 'user', targetId: user.id, appSlug: slug
+    }).catch(() => {});
+  }
+  return user.email;
+}
+
 module.exports = {
+  grantCreatorAccess, grantAccess, notifyApprovers, refundAllowance,
   enabled, gate, requireApproval, requestHash, canonical, approvalUrl, serialize, statusOf, find, decide,
   TTL_MS, HEADER
 };

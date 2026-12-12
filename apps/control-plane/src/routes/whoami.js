@@ -41,6 +41,11 @@ router.get('/', async (req, res) => {
       expiresAt: auth.expiresAt,
       // Who this key acts for. Every action it takes is recorded against them.
       authorizedBy,
+      // The same person's account id, so an agent can ask to give them an app
+      // (PUT /admin/users/:id/access/:app, which waits for their approval).
+      authorizedById: auth.authorizedByUserId || null,
+      // New apps it may still create without asking (chosen at astrodock login).
+      appAllowance: auth.appAllowance || 0,
       canCreateKeys: scopes.includes('tokens:write'),
       notes: scopes.includes('tokens:write')
         ? 'Keys you create must have strictly fewer permissions than this one, and cannot themselves create keys.'

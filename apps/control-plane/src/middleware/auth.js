@@ -48,7 +48,8 @@ async function resolveAuth(req) {
       rawScopes: tok.scopes || [],
       appScope: tok.appScope || [],
       expiresAt: tok.expiresAt || null,
-      authorizedByUserId: tok.authorizedByUserId || null
+      authorizedByUserId: tok.authorizedByUserId || null,
+      appAllowance: tok.appAllowance || 0
     };
   }
 

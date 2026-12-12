@@ -65,7 +65,7 @@ async function addRedirectUri(appId, uri) {
     throw new Error('Redirect URLs must be http or https.');
   }
   // http is allowed only for loopback, where there is no network to intercept.
-  if (parsed.protocol === 'http:' && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(parsed.hostname)) {
+  if (parsed.protocol === 'http:' && !/^((.+\.)?localhost|127\.0\.0\.1|\[::1\])$/.test(parsed.hostname)) {
     throw new Error('Use https for anything other than localhost.');
   }
   const [row] = await db.insert(schema.appRedirectUris).values({ appId, uri: clean }).returning();

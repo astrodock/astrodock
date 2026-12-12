@@ -104,6 +104,16 @@
           "pattern": "^/(?!/)[A-Za-z0-9._~/-]*$",
           "maxLength": 200,
           "description": "Where the app's own sign-in starts. A trusted launcher's sign-in ends here. Defaults to /api/login."
+        },
+        "redirectUris": {
+          "type": "array",
+          "maxItems": 20,
+          "description": "Where platform sign-in may send people back. Paths are on the app's own address; full URLs must be https, or http on localhost. apply registers any that are missing and removes none. A new app that lists none gets /api/auth/callback.",
+          "items": {
+            "type": "string",
+            "maxLength": 300,
+            "pattern": "^(/(?!/)[A-Za-z0-9._~/-]*|https?://[^\\s]+)$"
+          }
         }
       }
     },

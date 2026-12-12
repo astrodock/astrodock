@@ -207,6 +207,8 @@ const apiTokens = pgTable('api_tokens', {
   // so every action can name who authorised it.
   authorizedByUserId: uuid('authorized_by_user_id'),
   createdByTokenId: uuid('created_by_token_id'),
+  // New apps this key may still create without a person's approval (lib/approvals).
+  appAllowance: integer('app_allowance').notNull().default(0),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 }, (t) => ({
@@ -605,6 +607,7 @@ const cliLogins = pgTable('cli_logins', {
   status: text('status').notNull().default('pending'), // pending | approved | denied | consumed
   kind: text('kind'), // app | account
   appSlug: text('app_slug'),
+  appAllowance: integer('app_allowance').notNull().default(0),
   approvedByUserId: uuid('approved_by_user_id'),
   tokenId: uuid('token_id'),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),

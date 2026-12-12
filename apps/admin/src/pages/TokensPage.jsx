@@ -127,7 +127,12 @@ export default function TokensPage() {
                 <span className="chip ok">{t.effectiveScopes.length}</span>{' '}
                 <span style={{ color: 'var(--text-3)', fontSize: 12.5 }}>{summarise(t.effectiveScopes)}</span>
               </td>
-              <td>{t.appScope?.length ? t.appScope.join(', ') : <span style={{ color: 'var(--text-3)' }}>All</span>}</td>
+              <td>
+                {t.appScope?.length ? t.appScope.join(', ') : <span style={{ color: 'var(--text-3)' }}>All</span>}
+                {t.appAllowance > 0 && !t.revokedAt && !t.expired && (
+                  <div className="hint">Can create {t.appAllowance} more new app{t.appAllowance === 1 ? '' : 's'} without asking</div>
+                )}
+              </td>
               <td>
                 {t.expired ? <span className="chip crit">Expired</span>
                   : t.expiresAt ? new Date(t.expiresAt).toLocaleDateString()

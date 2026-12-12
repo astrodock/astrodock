@@ -29,6 +29,10 @@ const sealed = require('./sealed');
 const TTL_MS = 15 * 60 * 1000;
 const POLL_INTERVAL_S = 3;
 const KEY_TTL_DAYS = 90;
+// The most new apps a person can approve up front for one key. Each still gets
+// an email and a push when it is used (lib/approvals), and the key expires.
+const MAX_APP_ALLOWANCE = 10;
+
 // RFC 8628 section 6.1: consonants only, so no code spells a word and nothing
 // reads as a digit.
 const CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
@@ -193,6 +197,8 @@ async function describe(row) {
     existingApp,
     kind: row.kind,
     appSlug: row.appSlug,
+    appAllowance: row.appAllowance || 0,
+    maxAppAllowance: MAX_APP_ALLOWANCE,
     createdAt: row.createdAt,
     expiresAt: row.expiresAt
   };
@@ -203,9 +209,16 @@ async function describe(row) {
  * For a one-app key, `slug` names an existing app, or the app.json's own app,
  * which is created here.
  */
-async function approve(row, { user, kind, slug, canCreateApps }) {
+async function approve(row, { user, kind, slug, canCreateApps, appAllowance = 0 }) {
   if (statusOf(row) !== 'pending') throw new LoginError(`This sign-in is ${statusOf(row)}.`, 409);
   if (kind !== 'app' && kind !== 'account') throw new LoginError('Choose a key for one app or for every app.');
+  const allowance = Number(appAllowance || 0);
+  if (!Number.isInteger(allowance) || allowance < 0 || allowance > MAX_APP_ALLOWANCE) {
+    throw new LoginError(`New apps without asking must be a whole number from 0 to ${MAX_APP_ALLOWANCE}.`);
+  }
+  // A one-app key cannot create other apps at all, so it has nothing to spend.
+  if (allowance && kind !== 'account') throw new LoginError('Only a key for every app can create new apps.');
+  if (allowance && !canCreateApps) throw new LoginError('Letting a key create apps needs the "apps:write" permission.', 403);
 
   let appSlug = null;
   if (kind === 'app') {
@@ -220,6 +233,8 @@ async function approve(row, { user, kind, slug, canCreateApps }) {
       if (!canCreateApps) throw new LoginError('Creating an app needs the "apps:write" permission.', 403);
       const { applyManifest } = require('./apply');
       await applyManifest(row.manifest);
+      // The person approving made it, so they can sign in to it.
+      await require('./approvals').grantAccess(user.id, appSlug);
       await emitEvent({
         category: 'audit', type: 'app.created', severity: 'info',
         message: `${user.email} created "${appSlug}" while approving an astrodock login`,
@@ -229,7 +244,7 @@ async function approve(row, { user, kind, slug, canCreateApps }) {
   }
 
   const [updated] = await db.update(schema.cliLogins)
-    .set({ status: 'approved', kind, appSlug, approvedByUserId: user.id, approvedAt: new Date() })
+    .set({ status: 'approved', kind, appSlug, appAllowance: allowance, approvedByUserId: user.id, approvedAt: new Date() })
     .where(and(eq(schema.cliLogins.id, row.id), eq(schema.cliLogins.status, 'pending')))
     .returning();
   if (!updated) throw new LoginError('Someone else decided this sign-in first.', 409);
@@ -237,9 +252,10 @@ async function approve(row, { user, kind, slug, canCreateApps }) {
   await emitEvent({
     category: 'audit', type: 'cli_login.approved', severity: 'info',
     message: `${user.email} approved astrodock login from ${row.client?.hostname || 'an unnamed computer'}`
-      + (kind === 'app' ? ` for "${appSlug}"` : ' for every app'),
+      + (kind === 'app' ? ` for "${appSlug}"` : ' for every app')
+      + (allowance ? `, with ${allowance} new app${allowance === 1 ? '' : 's'} it may create without asking` : ''),
     actorType: 'admin', actor: user.email, targetType: 'cli_login', targetId: row.id,
-    meta: { kind, appSlug, client: row.client }
+    meta: { kind, appSlug, appAllowance: allowance, client: row.client }
   }).catch(() => {});
   return updated;
 }
@@ -291,6 +307,7 @@ async function poll({ deviceCode, codeVerifier }) {
     tokenHash: hashToken(raw),
     scopes: preset.scopes,
     appScope,
+    appAllowance: taken.kind === 'account' ? (taken.appAllowance || 0) : 0,
     expiresAt,
     authorizedByUserId: taken.approvedByUserId,
     createdByTokenId: null
@@ -314,6 +331,7 @@ async function poll({ deviceCode, codeVerifier }) {
     kind: taken.kind,
     app: taken.appSlug,
     scopes: preset.scopes,
+    appAllowance: taken.kind === 'account' ? (taken.appAllowance || 0) : 0,
     expiresAt
   };
 }
@@ -321,5 +339,5 @@ async function poll({ deviceCode, codeVerifier }) {
 module.exports = {
   start, poll, approve, deny, describe, findByUserCode, statusOf, manifestSummary,
   normalizeUserCode, formatUserCode, verifierMatches, validChallenge, keyName,
-  LoginError, TTL_MS, POLL_INTERVAL_S
+  LoginError, TTL_MS, POLL_INTERVAL_S, MAX_APP_ALLOWANCE
 };

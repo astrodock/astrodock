@@ -21,7 +21,7 @@ const { listRepos, createWebhook, deleteWebhook } = require('../lib/github');
 const domainsLib = require('../lib/domains');
 const { emitEvent, actorFromAuth } = require('../lib/events');
 const oauth = require('../lib/oauth');
-const { requireApproval } = require('../lib/approvals');
+const { requireApproval, grantCreatorAccess, refundAllowance } = require('../lib/approvals');
 const { manifestSummary } = require('../lib/cli-login');
 
 const { RESERVED_SUBDOMAINS, reservedReason, validSubdomain } = require('../lib/subdomains');
@@ -111,14 +111,21 @@ router.post('/apply', requirePermission('apps:write'), approveNewApp, approveRep
   // them, which is what feedback:reply exists to gate. A key without it cannot
   // turn that on through app.json.
   if (manifest?.feedback?.ai_mode === 'auto' && !callerHasScope(req.auth, 'feedback:reply')) {
+    await refundAllowance(req);
     return res.status(403).json({ error: 'Sending replies without review (feedback.ai_mode "auto") needs the feedback:reply permission. Use "draft".' });
   }
   const prune = !!(req.body?.prune || req.query.prune);
   if (manifest && manifest.slug && !tokenAllowsApp(req.auth, manifest.slug)) {
+    await refundAllowance(req);
     return res.status(403).json({ error: `Token is not scoped to app "${manifest.slug}"` });
   }
   try {
-    const { app, created, appSecret: newAppSecret } = await applyManifest(manifest, { prune });
+    const { app, created, appSecret: newAppSecret, redirectUris } = await applyManifest(manifest, { prune });
+    // Whoever approved creating it can sign in to it straight away: asking a
+    // second time, for the same person, for the app they just approved, was a
+    // second trip to the browser for nothing.
+    const accessGrantedTo = created ? await grantCreatorAccess(req, app.slug) : null;
+    if (!created) await refundAllowance(req);
 
     // Optionally connect repo (githubRepo may come from manifest.source).
     const githubRepo = manifest?.source?.githubRepo;
@@ -135,11 +142,15 @@ router.post('/apply', requirePermission('apps:write'), approveNewApp, approveRep
       created,
       app: serializeApp(provisioned),
       appSecret: created ? newAppSecret : undefined, // shown once, plaintext
+      accessGrantedTo,
+      allowanceLeft: req.preapproved ? req.allowanceLeft : undefined,
+      redirectUris,
       repoConnected,
       repoError: res.locals.repoError,
       provision: results
     });
   } catch (err) {
+    await refundAllowance(req);
     if (err.status === 400 && err.errors) return res.status(400).json({ error: err.message, errors: err.errors });
     res.status(err.status || 500).json({ error: err.message });
   }
@@ -168,10 +179,12 @@ router.get('/:slug', async (req, res) => {
 router.post('/', requirePermission('apps:write'), approveNewApp, async (req, res) => {
   const b = req.body || {};
   if (b.slug && !tokenAllowsApp(req.auth, b.slug)) {
+    await refundAllowance(req);
     return res.status(403).json({ error: `Token is not scoped to app "${b.slug}"` });
   }
   if (b.subdomain !== undefined && !validSubdomain(String(b.subdomain))) {
     const why = reservedReason(String(b.subdomain || '').toLowerCase());
+    await refundAllowance(req);
     return res.status(400).json({
       error: why
         ? `"${b.subdomain}" is reserved — it is used for ${why}.`
@@ -194,9 +207,14 @@ router.post('/', requirePermission('apps:write'), approveNewApp, async (req, res
   };
   try {
     const { app, created, appSecret: newAppSecret } = await applyManifest(manifest);
-    if (!created) return res.status(409).json({ error: 'An app with this slug already exists' });
-    res.status(201).json({ app: serializeApp(app), appSecret: newAppSecret });
+    if (!created) {
+      await refundAllowance(req);
+      return res.status(409).json({ error: 'An app with this slug already exists' });
+    }
+    const accessGrantedTo = await grantCreatorAccess(req, app.slug);
+    res.status(201).json({ app: serializeApp(app), appSecret: newAppSecret, accessGrantedTo });
   } catch (err) {
+    await refundAllowance(req);
     if (err.errors) return res.status(err.status || 400).json({ error: err.message, errors: err.errors });
     res.status(err.status || 500).json({ error: err.message });
   }

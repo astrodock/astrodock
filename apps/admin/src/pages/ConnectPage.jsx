@@ -49,6 +49,7 @@ export default function ConnectPage() {
   const [error, setError] = useState('');
   const [kind, setKind] = useState('app');
   const [slug, setSlug] = useState('');
+  const [allowance, setAllowance] = useState('0');
   const [done, setDone] = useState(null);
 
   useEffect(() => {
@@ -63,7 +64,12 @@ export default function ConnectPage() {
   if (!code) return <CodeEntry />;
 
   async function approve(proof) {
-    const r = await api.approveCliLogin(code, { kind, slug: kind === 'app' ? slug : undefined, ...proof });
+    const r = await api.approveCliLogin(code, {
+      kind,
+      slug: kind === 'app' ? slug : undefined,
+      appAllowance: kind === 'account' ? Number(allowance) : 0,
+      ...proof
+    });
     setDone(r.login);
   }
 
@@ -89,7 +95,9 @@ export default function ConnectPage() {
         <PageHeader title={done.status === 'denied' ? 'Declined' : 'Approved'}
           description={done.status === 'denied'
             ? 'The agent gets no key. You can close this tab.'
-            : `Your agent has its key${done.kind === 'app' ? ` for "${done.appSlug}"` : ' for every app'}. You can close this tab and go back to your terminal.`} />
+            : `Your agent has its key${done.kind === 'app' ? ` for "${done.appSlug}"` : ' for every app'}`
+              + (done.appAllowance ? `, and can create ${done.appAllowance} new app${done.appAllowance === 1 ? '' : 's'} without asking` : '')
+              + '. You can close this tab and go back to your terminal.'} />
       </div>
     );
   }
@@ -162,9 +170,24 @@ export default function ConnectPage() {
               <input type="radio" name="kind" checked={kind === 'account'} onChange={() => setKind('account')} />
               <div className="lab">
                 <b>Every App</b>
-                <span className="desc">The agent can work on all your apps and Pages. Creating an app, adding a domain, or giving an app people who already have accounts still asks you first.</span>
+                <span className="desc">The agent can work on all your apps and Pages. Creating an app, adding a domain, or giving an app people who already have accounts still asks you first, unless you allow some new apps below.</span>
               </div>
             </label>
+            {kind === 'account' && (
+              <div className="field">
+                <div className="lab">
+                  <b>New Apps Without Asking</b>
+                  <span className="desc">Before it asks again. You are told each time, and can sign in to each one.</span>
+                </div>
+                <div className="ctl">
+                  <Select value={allowance} onChange={setAllowance}
+                    options={[0, 1, 3, 5, login.maxAppAllowance || 10].map((n) => ({
+                      value: String(n),
+                      label: n === 0 ? 'None, Ask Each Time' : `Up to ${n}`
+                    }))} />
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="sec-head" style={{ marginTop: 26 }}><div><h2>Confirm</h2></div></div>
