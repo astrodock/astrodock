@@ -252,6 +252,12 @@ this" survives renames and revocations.
 
 Agents manage end users. Humans manage operators.
 
+One exception: a key may **give** an operator, or its own principal, one more app
+(`PUT /admin/users/:id/access/:app`). It adds a sign-in and removes nothing, so it cannot lock
+anyone out. It always waits for a person's approval, even when agent approvals are switched off,
+and the approver must be someone who could make the change from the dashboard (only an owner for
+an owner). Taking an app away, or any other change to those accounts, stays human-only.
+
 ### Secrets stay unreadable
 
 No scope returns a secret value, for keys or humans — `serializeEnvVar` already masks them and that

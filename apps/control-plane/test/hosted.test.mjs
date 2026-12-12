@@ -28,7 +28,7 @@ const J = async (m, u, b, tok, headers = {}) => {
   return { s: r.status, d: await r.json().catch(() => ({})) };
 };
 
-const EMAILS = ['own@hosted.test', 'view@hosted.test', 'end@hosted.test', 'other@hosted.test'];
+const EMAILS = ['own@hosted.test', 'view@hosted.test', 'end@hosted.test', 'other@hosted.test', 'adm@hosted.test'];
 const SLUGS = ['hs-one', 'hs-two', 'hs-new', 'hs-made'];
 async function cleanup() {
   await db.delete(schema.apps).where(inArray(schema.apps.slug, SLUGS));
@@ -204,6 +204,60 @@ await t('turning approvals off lets a key act alone', async () => {
   A(r.s === 201, `${r.s} ${JSON.stringify(r.d)}`);
   await J('PATCH', '/admin/settings', { updates: { 'security.agent_approvals': 'on' } }, OWN);
   await db.delete(schema.apps).where(eq(schema.apps.slug, 'hs-made'));
+});
+
+console.log('\na key giving an app to an operator or its own principal');
+// ACCT was minted by the owner, so the owner is its principal.
+const accessOf = async (id) => (await db.select().from(schema.users).where(eq(schema.users.id, id)))[0].appAccess || [];
+await t('a key giving its own principal an app is asked, and nothing changes yet', async () => {
+  const r = await J('PUT', `/admin/users/${owner.id}/access/hs-one`, {}, ACCT);
+  A(r.s === 403 && r.d.code === 'approval_required' && r.d.approval.kind === 'user.access', `${r.s} ${JSON.stringify(r.d)}`);
+  A(!(await accessOf(owner.id)).includes('hs-one'), 'not granted before approval');
+});
+await t('once the owner approves, the same request grants it', async () => {
+  const r = await J('PUT', `/admin/users/${owner.id}/access/hs-one`, {}, ACCT);
+  const ok = await J('POST', `/admin/approvals/${r.d.approval.id}/approve`, { totp: await code() }, OWN);
+  A(ok.s === 200, `${ok.s} ${JSON.stringify(ok.d)}`);
+  const g = await J('PUT', `/admin/users/${owner.id}/access/hs-one`, {}, ACCT, { 'X-Astrodock-Approval': r.d.approval.id });
+  A(g.s === 204, `${g.s} ${JSON.stringify(g.d)}`);
+  A((await accessOf(owner.id)).includes('hs-one'), 'granted');
+});
+await t('asking again for an app it already has needs nothing', async () => {
+  const r = await J('PUT', `/admin/users/${owner.id}/access/hs-one`, {}, ACCT);
+  A(r.s === 204, `${r.s} ${JSON.stringify(r.d)}`);
+});
+await t('the key still cannot take an app away, or change the account', async () => {
+  A((await J('DELETE', `/admin/users/${owner.id}/access/hs-one`, null, ACCT)).s === 403, 'revoke refused');
+  A((await J('PATCH', `/admin/users/${owner.id}`, { name: 'Changed' }, ACCT)).s === 403, 'edit refused');
+  A((await J('POST', '/admin/users/invite', { email: 'own@hosted.test', appId: 'hs-two' }, ACCT)).s === 403, 'invite by email refused');
+});
+await t('an admin cannot approve giving an owner an app', async () => {
+  const [adm] = await db.insert(schema.users).values({ email: 'adm@hosted.test', name: 'Adm', passwordHash: ph, isActive: true, isAdmin: true, operatorRole: 'admin' }).returning();
+  const ADM = await login('adm@hosted.test');
+  const b = await J('POST', '/admin/account/totp/begin', {}, ADM);
+  await J('POST', '/admin/account/totp/confirm', { code: totp.codeForStep(b.d.secret, totp.stepFor()) }, ADM);
+  await db.update(schema.users).set({ totpLastStep: null }).where(eq(schema.users.id, adm.id));
+  const r = await J('PUT', `/admin/users/${owner.id}/access/hs-two`, {}, ACCT);
+  A(r.d.code === 'approval_required', JSON.stringify(r.d));
+  const ok = await J('POST', `/admin/approvals/${r.d.approval.id}/approve`, { totp: totp.codeForStep(b.d.secret, totp.stepFor()) }, ADM);
+  A(ok.s === 200, `the admin may approve the request: ${ok.s} ${JSON.stringify(ok.d)}`);
+  const g = await J('PUT', `/admin/users/${owner.id}/access/hs-two`, {}, ACCT, { 'X-Astrodock-Approval': r.d.approval.id });
+  A(g.s === 403 && /owner/.test(g.d.error), `but the grant is refused: ${g.s} ${JSON.stringify(g.d)}`);
+  A(!(await accessOf(owner.id)).includes('hs-two'), 'not granted');
+});
+await t('a one-app key may ask for its own app for an operator, not another app', async () => {
+  const [view] = await db.select().from(schema.users).where(eq(schema.users.email, 'view@hosted.test'));
+  const r = await J('PUT', `/admin/users/${view.id}/access/hs-one`, {}, KEY);
+  A(r.s === 403 && r.d.code === 'approval_required', `${r.s} ${JSON.stringify(r.d)}`);
+  const other = await J('PUT', `/admin/users/${view.id}/access/hs-two`, {}, KEY);
+  A(other.s === 403 && !other.d.code, `${other.s} ${JSON.stringify(other.d)}`);
+});
+await t('with approvals switched off, a key cannot give an operator an app at all', async () => {
+  await J('PATCH', '/admin/settings', { updates: { 'security.agent_approvals': 'off' } }, OWN);
+  const r = await J('PUT', `/admin/users/${owner.id}/access/hs-two`, {}, ACCT);
+  await J('PATCH', '/admin/settings', { updates: { 'security.agent_approvals': 'on' } }, OWN);
+  A(r.s === 403 && /approval/.test(r.d.error), `${r.s} ${JSON.stringify(r.d)}`);
+  A(!(await accessOf(owner.id)).includes('hs-two'), 'not granted');
 });
 
 console.log('\nastrodock login');

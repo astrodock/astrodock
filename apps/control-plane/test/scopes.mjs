@@ -141,6 +141,13 @@ test('keys manage end users only, and never their own principal', () => {
   assert.strictEqual(R.keyCanManageUser(auth, { id: 'u2', operatorRole: null }).ok, true);
 });
 
+test('a key giving an operator or its own principal an app goes through a person', () => {
+  const auth = { authorizedByUserId: 'u1' };
+  assert.strictEqual(R.keyGrantNeedsPerson(auth, { id: 'u2', operatorRole: 'owner' }), true);
+  assert.strictEqual(R.keyGrantNeedsPerson(auth, { id: 'u1', operatorRole: 'owner' }), true, 'own principal');
+  assert.strictEqual(R.keyGrantNeedsPerson(auth, { id: 'u2', operatorRole: null }), false, 'end user: normal rules');
+});
+
 
 console.log('\nread scopes must not grant writes');
 

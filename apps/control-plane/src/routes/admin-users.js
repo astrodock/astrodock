@@ -34,9 +34,12 @@ function publicUser(u) {
  *     can reach is one of them.
  *   • a PERSON is bound by role — only an owner may change an owner
  */
-async function guardTarget(req, target, { appSlug = null } = {}) {
+async function guardTarget(req, target, { appSlug = null, grant = false } = {}) {
   if (req.auth.type !== 'token') return roles.canManageUser({ role: req.auth.role }, target);
-  const verdict = roles.keyCanManageUser(req.auth, target);
+  let verdict = roles.keyCanManageUser(req.auth, target);
+  // Adding one app is the exception: allowed, but only through a person
+  // (roles.keyGrantNeedsPerson). The route checks the approval.
+  if (!verdict.ok && grant && appSlug) verdict = { ok: true, needsPerson: true };
   if (!verdict.ok) return verdict;
   const scope = Array.isArray(req.auth.appScope) ? req.auth.appScope : [];
   if (!scope.length) return verdict;
@@ -110,7 +113,10 @@ const approveAccess = requireApproval({
       : await existingByEmail(req.body?.email);
     if (!target || !app) return null;
     // Requests the route will refuse anyway do not get an approval to wait on.
-    if (!roles.keyCanManageUser(req.auth, target).ok) return null;
+    // Granting one app by id is the exception for operators and the key's own
+    // principal (roles.keyGrantNeedsPerson); inviting by email is not.
+    const grant = Boolean(req.params.id && req.params.appSlug);
+    if (!grant && !roles.keyCanManageUser(req.auth, target).ok) return null;
     const scope = Array.isArray(req.auth.appScope) ? req.auth.appScope : [];
     if (scope.length && !scope.includes(app)) return null;
     const already = Array.isArray(target.appAccess) && target.appAccess.includes(app);
@@ -361,8 +367,22 @@ router.post('/:id/reset-password', requirePermission('users:write'), async (req,
 router.put('/:id/access/:appSlug', requirePermission('users:write'), approveAccess, async (req, res) => {
   const [target] = await db.select().from(schema.users).where(eq(schema.users.id, req.params.id)).limit(1);
   if (!target) return res.status(404).json({ error: 'User not found' });
-  const verdict = await guardTarget(req, target, { appSlug: req.params.appSlug });
+  const verdict = await guardTarget(req, target, { appSlug: req.params.appSlug, grant: true });
   if (!verdict.ok) return refuse(res, verdict);
+  if (verdict.needsPerson) {
+    const had = Array.isArray(target.appAccess) && target.appAccess.includes(req.params.appSlug);
+    if (had) return res.status(204).end();
+    // Approvals can be switched off for the whole platform. This grant still
+    // needs one: without it a key could hand its own principal any app.
+    if (!req.approval) {
+      return res.status(403).json({ error: 'A key can give this account an app only with a person\'s approval, and agent approvals are switched off.' });
+    }
+    // The approver stands in for the person who would make this change in the
+    // dashboard, so they are held to the same rule: only an owner for an owner.
+    const [decider] = await db.select().from(schema.users).where(eq(schema.users.id, req.approval.decidedByUserId)).limit(1);
+    const allowed = decider ? roles.canManageUser({ role: decider.operatorRole }, target) : { ok: false, reason: 'The approver no longer exists.' };
+    if (!allowed.ok) return refuse(res, allowed);
+  }
   const rows = await db.select().from(schema.users).where(eq(schema.users.id, req.params.id)).limit(1);
   const user = rows[0];
   if (!user) return res.status(404).json({ error: 'User not found' });

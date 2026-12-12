@@ -96,4 +96,16 @@ function keyCanManageUser(auth, target) {
   return { ok: true };
 }
 
-module.exports = { ROLES, ORDER, isOperator, scopesFor, rank, canManageUser, keyCanManageUser };
+/**
+ * Giving an account one more app is the one change a key may ask for on an
+ * account it cannot otherwise manage (an operator, or its own principal). It
+ * adds a sign-in and takes nothing away, so it cannot lock anyone out. It always
+ * waits for a person's approval, and the person approving must be someone who
+ * could make the change from the dashboard (routes/admin-users).
+ * Returns true when the grant needs that path.
+ */
+function keyGrantNeedsPerson(auth, target) {
+  return !keyCanManageUser(auth, target).ok;
+}
+
+module.exports = { ROLES, ORDER, isOperator, scopesFor, rank, canManageUser, keyCanManageUser, keyGrantNeedsPerson };
