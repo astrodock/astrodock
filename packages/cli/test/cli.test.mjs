@@ -100,11 +100,11 @@ fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({
   env: [{ key: 'OPENAI_API_KEY', secret: true, required: true, description: 'demo secret' }]
 }, null, 2));
 
-async function cli(args, { expectFail = false, cwd = dir } = {}) {
+async function cli(args, { expectFail = false, cwd = dir, token = scoped } = {}) {
   try {
     const { stdout, stderr } = await pexec('node', [BIN, ...args], {
       cwd, encoding: 'utf8',
-      env: { ...process.env, ASTRODOCK_URL: url, ASTRODOCK_TOKEN: scoped, ASTRODOCK_NO_BROWSER: '1' }
+      env: { ...process.env, ASTRODOCK_URL: url, ASTRODOCK_TOKEN: token, ASTRODOCK_NO_BROWSER: '1', ASTRODOCK_CREDENTIALS_FILE: path.join(os.tmpdir(), 'adock-cli-test-no-shared-key.json') }
     });
     if (expectFail) throw new Error(`expected non-zero exit but got success:\n${stdout}`);
     return { code: 0, out: stdout + stderr };
@@ -137,7 +137,10 @@ try {
     assert.strictEqual(code, 0, out);
     assert.ok(out.includes('needs your approval'), out);
     assert.ok(out.includes('Created "cliapp"'), out);
-    assert.ok(out.includes('app secret (shown once)'), out);
+    assert.ok(out.includes('ASTRODOCK_APP_SECRET (not shown)'), out);
+    assert.ok(!/sk_[A-Za-z0-9]/.test(out), 'the app secret itself is not printed');
+    assert.ok(out.includes('admin@example.com can sign in to it'), out);
+    assert.ok(out.includes('sign-in callback: '), out);
   });
 
   await test('applying again to the app that now exists needs no approval', async () => {
@@ -145,6 +148,55 @@ try {
     assert.strictEqual(code, 0, out);
     assert.ok(out.includes('Updated "cliapp"'), out);
     assert.ok(!out.includes('needs your approval'), out);
+  });
+
+  await test('apply --no-wait prints the link and exits 3, and the same command goes through once approved', async () => {
+    fs.writeFileSync(path.join(dir, 'second.json'), JSON.stringify({
+      schemaVersion: '1', slug: 'cliapp-two', name: 'Second', subdomain: 'cliapp-two',
+      source: { branch: 'main' }, runtime: { type: 'node' },
+      auth: { mode: 'public' }, database: { mode: 'none' }, storage: { mode: 'none' }
+    }));
+    const first = await cli(['apply', '--file', 'second.json', '--no-wait'], { expectFail: true });
+    assert.strictEqual(first.code, 3, first.out);
+    const link = first.out.match(/approve\/([0-9a-f-]{36})/);
+    assert.ok(link, first.out);
+    const again = await cli(['apply', '--file', 'second.json', '--no-wait'], { expectFail: true });
+    assert.ok(again.out.includes(link[1]), 'asking again gives the same approval');
+    const ok = await api('POST', `/admin/approvals/${link[1]}/approve`, { totp: await freshCode() }, adminJwt);
+    assert.strictEqual(ok.approval.status, 'approved', JSON.stringify(ok));
+    const done = await cli(['apply', '--file', 'second.json', '--no-wait']);
+    assert.strictEqual(done.code, 0, done.out);
+    assert.ok(done.out.includes('Created "cliapp-two"'), done.out);
+  });
+
+  await test('whoami says which key this is and where it came from', async () => {
+    const { code, out } = await cli(['whoami']);
+    assert.strictEqual(code, 0, out);
+    assert.ok(out.includes('From:        environment'), out);
+    assert.ok(out.includes('Acts for:    admin@example.com'), out);
+  });
+
+  // What astrodock login hands out for every app: it carries users:read/write.
+  const acct = (await api('POST', '/admin/tokens', { name: 'cli-acct', preset: 'agentAccount' }, adminJwt)).token;
+
+  await test('users grant me asks the person, then gives them the app', async () => {
+    await db.update(schema.users).set({ appAccess: [] }).where(eq(schema.users.email, 'admin@example.com'));
+    const first = await cli(['users', 'grant', 'me', 'cliapp-two', '--no-wait'], { expectFail: true, token: acct });
+    assert.strictEqual(first.code, 3, first.out);
+    const id = first.out.match(/approve\/([0-9a-f-]{36})/)[1];
+    await api('POST', `/admin/approvals/${id}/approve`, { totp: await freshCode() }, adminJwt);
+    const done = await cli(['users', 'grant', 'me', 'cliapp-two', '--no-wait'], { token: acct });
+    assert.strictEqual(done.code, 0, done.out);
+    const [u] = await db.select().from(schema.users).where(eq(schema.users.email, 'admin@example.com'));
+    assert.ok(u.appAccess.includes('cliapp-two'), JSON.stringify(u.appAccess));
+  });
+
+  await test('users invite makes an account and prints a link; users lists it', async () => {
+    const inv = await cli(['users', 'invite', 'friend@example.com', 'cliapp-two'], { token: acct });
+    assert.strictEqual(inv.code, 0, inv.out);
+    assert.ok(/Invite link .*https?:\/\//.test(inv.out), inv.out);
+    const list = await cli(['users'], { token: acct });
+    assert.ok(list.out.includes('friend@example.com'), list.out);
   });
 
   await test('login writes a key for this app to .env.astrodock and ignores it in git', async () => {

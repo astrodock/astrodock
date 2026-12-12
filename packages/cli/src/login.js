@@ -15,13 +15,16 @@
 // the sign-in to the instance, can never collect the key itself.
 //
 // The key is written to .env.astrodock (0600), which is added to .gitignore.
+// With --global it is written to the shared agent key file instead
+// (~/.config/agent-keys/credentials/astrodock.json, 0600), which the CLI uses
+// from any folder that has no key of its own.
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
-const { CRED_FILE, loadCredentials } = require('./credentials');
+const { CRED_FILE, loadCredentials, writeGlobalCredentials, globalCredFile } = require('./credentials');
 const { openUrl } = require('./browser');
 
 // The hosted service. Overridable for testing and for anyone running their own.
@@ -223,7 +226,8 @@ function show(log, { url, check, browser }) {
 }
 
 async function cmdLogin(flags, { cwd = process.cwd(), log = console.log } = {}) {
-  if (tracked(cwd)) {
+  const shared = !!flags.global;
+  if (!shared && tracked(cwd)) {
     throw new Error(`${CRED_FILE} is tracked by git. Run: git rm --cached ${CRED_FILE}, and add it to .gitignore.`);
   }
   const browser = !flags['no-browser'];
@@ -248,7 +252,13 @@ async function cmdLogin(flags, { cwd = process.cwd(), log = console.log } = {}) 
     approved = await pollInstance(instanceUrl, json.deviceCode, verifier, json.interval, log);
   } else {
     const cloudUrl = checkUrl(String(flags.cloud || process.env.ASTRODOCK_CLOUD_URL || DEFAULT_CLOUD_URL), 'The Astrodock cloud URL');
-    const { status, json } = await post(`${cloudUrl}/api/cli/start`, { codeChallenge: challenge, clientPublicKey: keys.publicKey, client, manifest });
+    let started;
+    try {
+      started = await post(`${cloudUrl}/api/cli/start`, { codeChallenge: challenge, clientPublicKey: keys.publicKey, client, manifest });
+    } catch (err) {
+      throw new Error(`${err.message}\nTo sign in to your own platform, give its admin address: astrodock login --url https://admin.<your-domain>`);
+    }
+    const { status, json } = started;
     if (status >= 400) throw new Error(json?.error || `Could not start sign-in (${status}).`);
     show(log, { url: json.verificationUriComplete, check, browser });
     const handed = await pollCloud(cloudUrl, json.deviceCode, json.interval, log);
@@ -267,14 +277,32 @@ async function cmdLogin(flags, { cwd = process.cwd(), log = console.log } = {}) 
   // instance's own idea of its address can differ behind a proxy. Through the
   // hosted service, use the address sealed with the key, not the relay's word.
   const savedUrl = instanceGiven || !opened.url ? instanceUrl : checkUrl(opened.url, 'The instance URL');
-  const file = writeCredentials(cwd, savedUrl, token);
-  const ignored = ensureIgnored(cwd);
+  let file;
+  let ignored = false;
+  if (shared) {
+    file = writeGlobalCredentials({
+      baseUrl: savedUrl.replace(/\/$/, ''),
+      token,
+      tokenName: `astrodock login · ${approved.kind === 'app' ? approved.app : 'All Apps'} · ${client.hostname || 'CLI'}`,
+      apps: approved.kind === 'app' ? [approved.app] : 'all',
+      scopes: approved.scopes || [],
+      createdAt: new Date().toISOString(),
+      expiresAt: approved.expiresAt || null,
+      manageUrl: `${savedUrl.replace(/\/$/, '')}/tokens`
+    });
+  } else {
+    file = writeCredentials(cwd, savedUrl, token);
+    ignored = ensureIgnored(cwd);
+  }
 
   log('');
   log(approved.kind === 'app'
     ? `Signed in. This key works for "${approved.app}" only.`
     : 'Signed in. This key works for every app on your account.');
-  log(`Saved to ${path.relative(cwd, file) || CRED_FILE}${ignored ? ' (and added to .gitignore)' : ''}.`);
+  if (approved.appAllowance) log(`It may create ${approved.appAllowance} new app${approved.appAllowance === 1 ? '' : 's'} without asking.`);
+  log(shared
+    ? `Saved as the shared agent key: ${globalCredFile()}. A folder's own ${CRED_FILE} still takes precedence.`
+    : `Saved to ${path.relative(cwd, file) || CRED_FILE}${ignored ? ' (and added to .gitignore)' : ''}.`);
   if (approved.expiresAt) log(`It expires ${String(approved.expiresAt).slice(0, 10)}. Run astrodock login again to get a new one.`);
   if (process.env.ASTRODOCK_TOKEN || process.env.ASTRODOCK_URL) {
     log(`Note: ASTRODOCK_URL or ASTRODOCK_TOKEN is set in your environment, and it takes precedence over ${CRED_FILE}.`);

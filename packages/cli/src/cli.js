@@ -9,7 +9,8 @@ const { makeClient } = require('./client');
 const { cmdPages } = require('./pages');
 const { cmdFeedback, cmdWork } = require('./feedback');
 const { filesToUpload } = require('./upload-files');
-const { requestWithApproval } = require('./approval');
+const { requestWithApproval, PENDING_EXIT } = require('./approval');
+const { loadCredentials, readGlobalCredentials, writeGlobalCredentials, globalCredFile } = require('./credentials');
 const { cmdLogin } = require('./login');
 const { cmdServer } = require('./server');
 const { cmdArtifacts } = require('./artifacts');
@@ -20,14 +21,30 @@ Usage:
   astrodock <command> [options]
 
 Commands:
-  login [--url URL] [--no-browser]     Get a key for this repo: opens a page to approve it, saves .env.astrodock
-  apply [--file app.json] [--prune]   Create/update the app from app.json, connect repo, provision
+  login [--url URL] [--no-browser] [--global]
+                                       Get a key: opens a page to approve it, saves .env.astrodock
+                                       (--global: saves the shared agent key instead, see below)
+  whoami                               Which key this is, where it came from, what it may do
+  apply [--file app.json] [--prune] [--no-wait]
+                                       Create/update the app from app.json, connect repo, provision
   deploy [slug] [--local]              Trigger a deploy (--local uploads the working dir, no GitHub)
   deploy:watch [slug] [--local] [--id <id>]  Trigger (or attach to) a deploy and stream its log until done
   status [slug]                        Show the app's process status
   logs [slug] [--lines N]              Print recent app logs
-  set-secret <KEY> [value] [slug]      Set an env var value (value read from stdin if omitted)
+  set-secret <KEY> [value] [slug]      Set an env var value (asks for it, hidden, if omitted;
+                                       or pipe it in)
   apps                                 List apps
+  users [slug]                         People who can sign in (to one app, or all)
+  users grant <email|me> [slug] [--no-wait]
+                                       Let someone sign in to the app. "me" is the person the key
+                                       acts for. An existing account needs that person's approval
+  users invite <email> [slug] [--name N]
+                                       Make an account and print an invite link
+  domains [slug]                       Custom domains and the DNS records each needs
+  domains add <hostname> [slug] [--no-wait]
+                                       Put the app on a domain (needs approval)
+  domains verify <hostname> [slug]     Check its DNS and turn it on
+  credentials:global                   Save the key in use as the shared agent key
   artifacts <sub> …                    Mini apps with their own data, shared by email
                                        (astrodock artifacts help for the list)
   pages push <dir|file> [options]      Publish a document / static bundle / file share to Pages
@@ -65,11 +82,15 @@ feedback and work:
   work relate <app> I-45 I-12 [--kind blocks]
 
 login:
-  With --url, or with ASTRODOCK_URL already set, signs in to that platform.
+  With --url, or with a key already set up, signs in to that platform.
   With neither, starts at the hosted service (sign up or sign in there).
   A person approves the key in the browser with a passkey or authenticator code.
   Creating an app, giving an app someone who already has an account, and adding
   a custom domain also ask for that approval; the CLI prints the link and waits.
+  With --no-wait it prints the link and exits with status 3 instead; run the
+  same command again once it is approved.
+  The person approving an every-app key can let it create some new apps without
+  asking. Whoever approves a new app (or allowed it) can sign in to it.
 
 Environment:
   ASTRODOCK_URL     Base URL of the admin host, e.g. https://admin.example.com
@@ -77,6 +98,9 @@ Environment:
   Both may instead live in .env.astrodock in the app repo root (KEY=VALUE lines,
   gitignored — the CLI refuses to run if git tracks it). Environment variables
   win when both are set. Scope one token per app, as tightly as possible.
+  With neither, the shared agent key is used:
+    ~/.config/agent-keys/credentials/astrodock.json (0600; written by
+    login --global or credentials:global; ASTRODOCK_CREDENTIALS_FILE overrides)
 
 app.json is read from the current directory (or --file). Secret VALUES never go in app.json.`;
 
@@ -89,7 +113,7 @@ app.json is read from the current directory (or --file). Secret VALUES never go 
 // value to take, so say so.
 const BOOLEAN_FLAGS = new Set([
   'local', 'prune', 'quiet', 'generate-passkey', 'help', 'h', 'version', 'v',
-  'draft', 'remove', 'no-browser', 'no-notify', 'clear'
+  'draft', 'remove', 'no-browser', 'no-notify', 'clear', 'no-wait', 'global'
 ]);
 
 function parseFlags(args) {
@@ -123,6 +147,20 @@ function slugFromArgsOrManifest(positional, flags) {
   try { return readManifest(flags.file).slug; } catch { return null; }
 }
 
+// At a terminal, ask for the value without showing it. Before this, a value
+// left off at a terminal was refused at once ("no value provided"), and the
+// help said it was "read from stdin", which nobody at a prompt could act on.
+function promptHidden(question) {
+  return new Promise((resolve) => {
+    const readline = require('readline');
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr, terminal: true });
+    let muted = false;
+    rl._writeToOutput = (str) => { if (!muted) process.stderr.write(str); };
+    rl.question(question, (answer) => { rl.close(); process.stderr.write('\n'); resolve(answer.trim()); });
+    muted = true;
+  });
+}
+
 function readStdin() {
   return new Promise((resolve) => {
     let data = '';
@@ -135,17 +173,25 @@ function readStdin() {
 
 function die(msg, code = 1) { console.error(`error: ${msg}`); process.exit(code); }
 
+const noWait = (flags) => !!flags['no-wait'];
+
 async function cmdApply(client, flags) {
   const manifest = readManifest(flags.file);
   // Creating an app may need a person's approval; this prints the link and waits.
   const { status, json } = await requestWithApproval(client, 'POST', '/admin/apps/apply', { manifest, prune: !!flags.prune },
-    { browser: !flags['no-browser'] });
+    { browser: !flags['no-browser'], wait: !noWait(flags) });
   if (status >= 400) {
-    if (json?.errors) die(`${json.error}\n  - ${json.errors.join('\n  - ')}`);
+    if (json?.errors) die(`${json.error}\n  - ${json.errors.map((e) => (typeof e === 'string' ? e : `${e.path}: ${e.message}`)).join('\n  - ')}`);
     die(json?.error || `apply failed (${status})`);
   }
-  console.log(`${json.created ? 'Created' : 'Updated'} "${manifest.slug}" (${manifest.subdomain}.<domain>)`);
-  if (json.appSecret) console.log(`  app secret (shown once): ${json.appSecret}`);
+  const where = json.app?.url || `${manifest.subdomain}.<domain>`;
+  console.log(`${json.created ? 'Created' : 'Updated'} "${manifest.slug}" (${where})`);
+  // The app gets its secret as ASTRODOCK_APP_SECRET from the platform, so there
+  // is nothing to copy. Printing it put it in every agent's session log.
+  if (json.appSecret) console.log('  app secret created; the app receives it as ASTRODOCK_APP_SECRET (not shown)');
+  if (json.accessGrantedTo) console.log(`  ${json.accessGrantedTo} can sign in to it`);
+  if (json.allowanceLeft !== undefined) console.log(`  used one of this key's approved new apps (${json.allowanceLeft} left)`);
+  for (const u of json.redirectUris || []) console.log(`  sign-in callback: ${u}`);
   if (json.repoConnected) console.log('  repo connected (webhook created)');
   if (json.repoError) console.log(`  repo connect skipped: ${json.repoError}`);
   for (const r of json.provision || []) console.log(`  · ${r}`);
@@ -265,8 +311,8 @@ async function cmdSetSecret(client, positional) {
   if (!key) die('usage: astrodock set-secret <KEY> [value] [slug]');
   let value = positional[1];
   let slug = positional[2];
-  if (value === undefined) value = await readStdin();
-  if (!value) die('no value provided (pass as an argument or pipe via stdin)');
+  if (value === undefined) value = process.stdin.isTTY ? await promptHidden(`Value for ${key} (hidden): `) : await readStdin();
+  if (!value) die('no value provided (pass it as an argument, type it when asked, or pipe it in)');
   if (!slug) slug = slugFromArgsOrManifest([], {});
   if (!slug) die('no slug (pass as the 3rd argument or run from an app.json directory)');
   const { status, json } = await client.request('PUT', `/admin/apps/${slug}/env/${key}`, { value });
@@ -279,6 +325,168 @@ async function cmdApps(client) {
   if (status >= 400) die(json?.error || `list failed (${status})`);
   for (const a of json.apps) {
     console.log(`${a.slug.padEnd(20)} ${a.subdomain.padEnd(16)} ${a.runtime.type.padEnd(7)} db:${a.database.mode} storage:${a.storage.mode} ${a.provisioned ? 'provisioned' : 'unprovisioned'}`);
+  }
+}
+
+// ── whoami ───────────────────────────────────────────────────────────────────
+async function cmdWhoami(client) {
+  let creds = {};
+  try { creds = loadCredentials(); } catch { creds = {}; }
+  const { status, json } = await client.request('GET', '/whoami');
+  if (status >= 400) die(json?.error || `whoami failed (${status})`);
+  if (json.kind === 'key') {
+    console.log(`Key:         ${json.name}`);
+    console.log(`From:        ${creds.source || 'not known'}`);
+    console.log(`Apps:        ${Array.isArray(json.apps) ? json.apps.join(', ') : 'every app'}`);
+    console.log(`Acts for:    ${json.authorizedBy || 'nobody recorded'}`);
+    console.log(`Expires:     ${json.expiresAt ? String(json.expiresAt).slice(0, 10) : 'never'}`);
+    if (json.appAllowance) console.log(`New apps:    ${json.appAllowance} more without asking`);
+    console.log(`Can:         ${json.scopes.join(', ')}`);
+  } else {
+    console.log(`Person:      ${json.email} (${json.roleLabel || json.role})`);
+  }
+}
+
+// ── users ────────────────────────────────────────────────────────────────────
+async function findUser(client, email) {
+  const { status, json } = await client.request('GET', '/admin/users');
+  if (status >= 400) die(json?.error || `could not list people (${status})`);
+  const want = String(email).toLowerCase().trim();
+  return (json.users || []).find((u) => String(u.email).toLowerCase() === want) || null;
+}
+
+async function cmdUsers(client, positional, flags) {
+  const sub = positional[0];
+  if (sub === 'grant') {
+    const who = positional[1];
+    if (!who) die('usage: astrodock users grant <email|me> [slug]');
+    const slug = slugFromArgsOrManifest(positional.slice(2), flags);
+    if (!slug) die('no slug (pass it after the email, or run from an app.json directory)');
+    let id;
+    let label = who;
+    if (who === 'me') {
+      const me = await client.request('GET', '/whoami');
+      if (me.status >= 400) die(me.json?.error || `whoami failed (${me.status})`);
+      id = me.json.authorizedById;
+      label = me.json.authorizedBy || 'the person this key acts for';
+      if (!id) die('This key does not record who it acts for. Use an email address instead.');
+    } else {
+      const user = await findUser(client, who);
+      if (!user) {
+        die(`No account for ${who} that this key can see. To make one, run: astrodock users invite ${who} ${slug}`);
+      }
+      id = user.id;
+    }
+    const { status, json } = await requestWithApproval(client, 'PUT', `/admin/users/${id}/access/${slug}`, {},
+      { browser: !flags['no-browser'], wait: !noWait(flags) });
+    if (status >= 400) die(json?.error || `grant failed (${status})`);
+    console.log(`${label} can sign in to "${slug}".`);
+    return;
+  }
+  if (sub === 'invite') {
+    const email = positional[1];
+    if (!email) die('usage: astrodock users invite <email> [slug] [--name N]');
+    const slug = slugFromArgsOrManifest(positional.slice(2), flags);
+    if (!slug) die('no slug (pass it after the email, or run from an app.json directory)');
+    const body = { email, appId: slug, ...(flags.name ? { name: String(flags.name) } : {}) };
+    const { status, json } = await requestWithApproval(client, 'POST', '/admin/users/invite', body,
+      { browser: !flags['no-browser'], wait: !noWait(flags) });
+    if (status >= 400) die(json?.error || `invite failed (${status})`);
+    console.log(`${json.existingUser ? 'Existing account' : 'New account'} ${email} for "${slug}".`);
+    console.log(`Invite link (send it to them): ${json.url}`);
+    return;
+  }
+  if (sub && sub !== 'list' && positional.length > 1) die('usage: astrodock users [slug] | users grant … | users invite …');
+  const slug = sub && sub !== 'list' ? sub : positional[1];
+  const { status, json } = await client.request('GET', '/admin/users');
+  if (status >= 400) die(json?.error || `could not list people (${status})`);
+  const rows = (json.users || []).filter((u) => !slug || (u.appAccess || []).includes(slug) || u.operatorRole);
+  for (const u of rows) {
+    const role = u.operatorRole ? ` (${u.operatorRole})` : '';
+    console.log(`${String(u.email).padEnd(34)} ${(u.appAccess || []).join(', ') || '-'}${role}`);
+  }
+  if (!rows.length) console.log('(nobody)');
+}
+
+// ── domains ──────────────────────────────────────────────────────────────────
+function printRecords(d) {
+  for (const r of d.records || []) console.log(`    ${String(r.type).padEnd(6)} ${String(r.name).padEnd(36)} ${r.value}`);
+}
+
+async function cmdDomains(client, positional, flags) {
+  const sub = positional[0];
+  if (sub === 'add' || sub === 'verify') {
+    const hostname = positional[1];
+    if (!hostname) die(`usage: astrodock domains ${sub} <hostname> [slug]`);
+    const slug = slugFromArgsOrManifest(positional.slice(2), flags);
+    if (!slug) die('no slug (pass it after the hostname, or run from an app.json directory)');
+    if (sub === 'add') {
+      const { status, json } = await requestWithApproval(client, 'POST', `/admin/apps/${slug}/domains`, { hostname },
+        { browser: !flags['no-browser'], wait: !noWait(flags) });
+      if (status >= 400) die(json?.error || `could not add the domain (${status})`);
+      console.log(`Added ${json.domain.hostname} to "${slug}". Add these DNS records, then run: astrodock domains verify ${json.domain.hostname}`);
+      printRecords(json.domain);
+      return;
+    }
+    const list = await client.request('GET', `/admin/apps/${slug}/domains`);
+    if (list.status >= 400) die(list.json?.error || `could not list domains (${list.status})`);
+    const d = (list.json.domains || []).find((x) => x.hostname === String(hostname).toLowerCase());
+    if (!d) die(`${hostname} is not on "${slug}". Add it first: astrodock domains add ${hostname}`);
+    const { status, json } = await client.request('POST', `/admin/apps/${slug}/domains/${d.id}/verify`);
+    if (status >= 400) die(json?.error || `verify failed (${status})`);
+    if (json.verified) console.log(`${hostname} is verified and live.`);
+    else { console.log(json.error || 'Not verified yet.'); printRecords(json.domain); process.exitCode = 1; }
+    return;
+  }
+  const slug = slugFromArgsOrManifest(sub ? [sub] : [], flags);
+  if (!slug) die('no slug');
+  const { status, json } = await client.request('GET', `/admin/apps/${slug}/domains`);
+  if (status >= 400) die(json?.error || `could not list domains (${status})`);
+  if (!json.domains?.length) { console.log('(no custom domains)'); return; }
+  for (const d of json.domains) {
+    console.log(`${d.hostname}  ${d.status}${d.isPrimary ? '  primary' : ''}`);
+    if (d.status !== 'active') printRecords(d);
+  }
+}
+
+// ── the shared agent key ─────────────────────────────────────────────────────
+// Copies the key this command is using (from .env.astrodock or the environment)
+// into the shared file, so an agent in any folder can use it. The key itself is
+// never printed.
+async function cmdCredentialsGlobal(client) {
+  const creds = loadCredentials();
+  if (!creds.ASTRODOCK_URL || !creds.ASTRODOCK_TOKEN) die('No key to save: run this where .env.astrodock is, or run astrodock login --global.');
+  const { status, json } = await client.request('GET', '/whoami');
+  if (status >= 400) die(json?.error || `the key did not work (${status})`);
+  if (json.kind !== 'key') die('That is a person\'s session, not an access key. Use astrodock login --global.');
+  let existing = null;
+  try { existing = readGlobalCredentials(); } catch { existing = null; }
+  const file = writeGlobalCredentials({
+    baseUrl: creds.ASTRODOCK_URL.replace(/\/$/, ''),
+    token: creds.ASTRODOCK_TOKEN,
+    tokenName: json.name,
+    owner: json.authorizedBy || null,
+    apps: json.apps,
+    scopes: json.scopes,
+    createdAt: new Date().toISOString(),
+    expiresAt: json.expiresAt || null,
+    manageUrl: `${creds.ASTRODOCK_URL.replace(/\/$/, '')}/tokens`
+  });
+  console.log(`${existing ? 'Replaced' : 'Saved'} the shared agent key: ${file}`);
+  console.log(`Key "${json.name}", ${Array.isArray(json.apps) ? `apps: ${json.apps.join(', ')}` : 'every app'}, expires ${json.expiresAt ? String(json.expiresAt).slice(0, 10) : 'never'}.`);
+}
+
+// A shared key close to expiry is the next thing that will stop an agent, and
+// renewing it needs a person. Said on every command, on stderr, in the last two
+// weeks.
+function warnIfExpiring() {
+  let creds;
+  try { creds = loadCredentials(); } catch { return; }
+  if (!creds.expiresAt || creds.source !== globalCredFile()) return;
+  const days = Math.floor((new Date(creds.expiresAt).getTime() - Date.now()) / 86400000);
+  if (days <= 14) {
+    console.error(`note: the shared agent key ${days < 0 ? 'has expired' : `expires in ${days} day${days === 1 ? '' : 's'}`}. `
+      + 'Renew it with: astrodock login --global');
   }
 }
 
@@ -321,6 +529,7 @@ async function main(argv) {
   let client;
   try { client = makeClient(); }
   catch (e) { die(e.message); }
+  warnIfExpiring();
 
   try {
     switch (command) {
@@ -331,6 +540,10 @@ async function main(argv) {
       case 'logs': return await cmdLogs(client, positional, flags);
       case 'set-secret': return await cmdSetSecret(client, positional);
       case 'apps': return await cmdApps(client);
+      case 'whoami': return await cmdWhoami(client);
+      case 'users': return await cmdUsers(client, positional, flags);
+      case 'domains': return await cmdDomains(client, positional, flags);
+      case 'credentials:global': return await cmdCredentialsGlobal(client);
       case 'pages': return await cmdPages(client, positional, flags);
       case 'feedback': return await cmdFeedback(client, positional, flags);
       case 'work': return await cmdWork(client, positional, flags);
@@ -338,6 +551,7 @@ async function main(argv) {
       default: die(`unknown command "${command}" (try: astrodock help)`);
     }
   } catch (e) {
+    if (e.exitCode === PENDING_EXIT) process.exit(PENDING_EXIT);
     die(e.message);
   }
 }

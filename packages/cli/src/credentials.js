@@ -10,13 +10,51 @@
 // The file is read from cwd only, never parent directories. Walking up would let
 // a broader token in a parent folder silently apply to a nested repo — the
 // master-token failure mode reintroduced through the filesystem.
+//
+// Last, when neither of those has anything: one key for this person's agents,
+// in ~/.config/agent-keys/credentials/astrodock.json (written by
+// `astrodock login --global`). That is the key an agent uses to start a new app
+// from any folder, including a chat's scratch folder, without anyone copying a
+// key into it. A folder's own .env.astrodock still wins, so an app repo keeps
+// its narrow key. Override the location with ASTRODOCK_CREDENTIALS_FILE.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const CRED_FILE = '.env.astrodock';
 const ALLOWED = new Set(['ASTRODOCK_URL', 'ASTRODOCK_TOKEN']);
+const GLOBAL_FORMAT = 'agent-credentials/1';
+
+function globalCredFile() {
+  return process.env.ASTRODOCK_CREDENTIALS_FILE
+    || path.join(os.homedir(), '.config', 'agent-keys', 'credentials', 'astrodock.json');
+}
+
+/** The shared agent key, or null. Refuses a file others can read. */
+function readGlobalCredentials(file = globalCredFile()) {
+  let stat;
+  try { stat = fs.statSync(file); } catch { return null; }
+  if (process.platform !== 'win32' && (stat.mode & 0o077)) {
+    throw new Error(`${file} can be read by other users. Run: chmod 600 "${file}"`);
+  }
+  let data;
+  try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch { throw new Error(`${file} is not valid JSON.`); }
+  if (!data || !data.baseUrl || !data.token) throw new Error(`${file} has no baseUrl or token.`);
+  return data;
+}
+
+/** Write the shared agent key: directory 0700, file 0600, replaced whole. */
+function writeGlobalCredentials(fields, file = globalCredFile()) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const body = { format: GLOBAL_FORMAT, system: 'astrodock', ...fields };
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  fs.renameSync(tmp, file);
+  return file;
+}
 
 // KEY=VALUE lines; #-comments and blank lines skipped; optional single or double
 // quotes around the value. Keys outside ALLOWED are ignored rather than fatal —
@@ -71,7 +109,14 @@ function loadCredentials(cwd = process.cwd()) {
   if (process.env.ASTRODOCK_TOKEN) fromEnv.ASTRODOCK_TOKEN = process.env.ASTRODOCK_TOKEN;
 
   const envHasAny = !!(fromEnv.ASTRODOCK_URL || fromEnv.ASTRODOCK_TOKEN);
-  if (!envHasAny) return fromFile;
+  if (!envHasAny) {
+    if (fromFile.ASTRODOCK_URL || fromFile.ASTRODOCK_TOKEN) return withSource(fromFile, file);
+    const shared = readGlobalCredentials();
+    if (shared) {
+      return withSource({ ASTRODOCK_URL: shared.baseUrl, ASTRODOCK_TOKEN: shared.token }, globalCredFile(), shared.expiresAt);
+    }
+    return {};
+  }
   const mixed = (fromEnv.ASTRODOCK_TOKEN && !fromEnv.ASTRODOCK_URL && fromFile.ASTRODOCK_URL)
     || (fromEnv.ASTRODOCK_URL && !fromEnv.ASTRODOCK_TOKEN && fromFile.ASTRODOCK_TOKEN);
   if (mixed) {
@@ -80,7 +125,18 @@ function loadCredentials(cwd = process.cwd()) {
       `one from ${CRED_FILE}). Set both in the environment, or both in ${CRED_FILE}.`
     );
   }
-  return fromEnv;
+  return withSource(fromEnv, 'environment');
 }
 
-module.exports = { loadCredentials, parseCredFile, CRED_FILE };
+// Where the key came from, for `astrodock whoami` and expiry warnings. Kept off
+// the enumerable fields so the result is still just the two variables.
+function withSource(creds, source, expiresAt = null) {
+  Object.defineProperty(creds, 'source', { value: source, enumerable: false });
+  Object.defineProperty(creds, 'expiresAt', { value: expiresAt, enumerable: false });
+  return creds;
+}
+
+module.exports = {
+  loadCredentials, parseCredFile, CRED_FILE,
+  globalCredFile, readGlobalCredentials, writeGlobalCredentials, GLOBAL_FORMAT
+};

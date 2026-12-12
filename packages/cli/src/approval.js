@@ -11,6 +11,8 @@
 const { openUrl } = require('./browser');
 
 const POLL_MS = 3000;
+// Exit status for "asked a person, not answered yet" under --no-wait.
+const PENDING_EXIT = 3;
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -22,9 +24,27 @@ function sleep(ms) {
  */
 async function requestWithApproval(client, method, path, body, { wait = true, log = console.error, browser = true } = {}) {
   const first = await client.request(method, path, body);
-  if (first.status !== 403 || first.json?.code !== 'approval_required' || !wait) return first;
+  if (first.status !== 403 || first.json?.code !== 'approval_required') return first;
 
   const approval = first.json.approval;
+  // Already approved (the same request was asked for earlier, and the person
+  // has since said yes): go ahead now, waiting or not.
+  if (approval.status === 'approved') {
+    log(`Approved: ${approval.summary}.`);
+    return client.request(method, path, body, { headers: { 'X-Astrodock-Approval': approval.id } });
+  }
+  if (!wait) {
+    // For agents that cannot keep a command running until a person answers: say
+    // what to approve and stop. Running the same command again after approval
+    // picks the approval up (above).
+    log(`\nThis needs your approval: ${approval.summary}.`);
+    log(`Approve it here (passkey or authenticator code): ${approval.url}`);
+    log(`Then run the same command again. The approval lasts until ${String(approval.expiresAt).slice(0, 16).replace('T', ' ')} UTC.`);
+    const err = new Error('Waiting for approval.');
+    err.exitCode = PENDING_EXIT;
+    err.approval = approval;
+    throw err;
+  }
   log(`\nThis needs your approval: ${approval.summary}.`);
   log(`Approve it here (passkey or authenticator code): ${approval.url}`);
   if (browser && openUrl(approval.url)) log('Opened it in your browser.');
@@ -45,4 +65,4 @@ async function requestWithApproval(client, method, path, body, { wait = true, lo
   return client.request(method, path, body, { headers: { 'X-Astrodock-Approval': approval.id } });
 }
 
-module.exports = { requestWithApproval };
+module.exports = { requestWithApproval, PENDING_EXIT };
