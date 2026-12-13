@@ -23,6 +23,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { printInstance } = require('./instance');
 const { execFileSync } = require('node:child_process');
 const { CRED_FILE, loadCredentials, writeGlobalCredentials, globalCredFile } = require('./credentials');
 const { openUrl } = require('./browser');
@@ -246,6 +247,7 @@ async function cmdLogin(flags, { cwd = process.cwd(), log = console.log } = {}) 
   let approved;
   if (instanceGiven) {
     instanceUrl = checkUrl(String(instanceGiven), 'The Astrodock URL');
+    await printInstance(instanceUrl, log);
     const { status, json } = await post(`${instanceUrl}/cli/login/start`, { codeChallenge: challenge, clientPublicKey: keys.publicKey, client, manifest });
     if (status >= 400) throw new Error(json?.error || `Could not start sign-in (${status}).`);
     show(log, { url: json.verificationUriComplete.startsWith('/') ? `${instanceUrl}${json.verificationUriComplete}` : json.verificationUriComplete, check, browser });
@@ -263,6 +265,8 @@ async function cmdLogin(flags, { cwd = process.cwd(), log = console.log } = {}) 
     show(log, { url: json.verificationUriComplete, check, browser });
     const handed = await pollCloud(cloudUrl, json.deviceCode, json.interval, log);
     instanceUrl = checkUrl(handed.instanceUrl, 'The instance URL');
+    // Only known now: the hosted service said which instance this account is on.
+    await printInstance(instanceUrl, log);
     approved = await pollInstance(instanceUrl, handed.deviceCode, verifier, handed.interval, log);
   }
 

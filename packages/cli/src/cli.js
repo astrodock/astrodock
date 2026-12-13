@@ -530,6 +530,10 @@ async function main(argv) {
   try { client = makeClient(); }
   catch (e) { die(e.message); }
   warnIfExpiring();
+  // Before anything that acts on an instance, say which one.
+  if (['whoami', 'apply', 'deploy', 'deploy:watch'].includes(command)) {
+    await require('./instance').printInstance(client.base);
+  }
 
   try {
     switch (command) {

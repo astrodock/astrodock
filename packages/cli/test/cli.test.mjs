@@ -172,6 +172,7 @@ try {
   await test('whoami says which key this is and where it came from', async () => {
     const { code, out } = await cli(['whoami']);
     assert.strictEqual(code, 0, out);
+    assert.strictEqual(out.split('\n')[0], `Instance: Astrodock (${url})`, out);
     assert.ok(out.includes('From:        environment'), out);
     assert.ok(out.includes('Acts for:    admin@example.com'), out);
   });
@@ -218,6 +219,7 @@ try {
     assert.strictEqual(ok.login.status, 'approved', JSON.stringify(ok));
     const { stdout } = await running;
     assert.ok(stdout.includes('works for "cliapp" only'), stdout);
+    assert.strictEqual(stdout.split('\n')[0], `Instance: Astrodock (${url})`, stdout);
     const file = path.join(repo, '.env.astrodock');
     assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
     const creds = fs.readFileSync(file, 'utf8');
@@ -228,6 +230,40 @@ try {
     assert.deepStrictEqual(me.apps, ['cliapp']);
     assert.ok(!me.scopes.includes('pages:write'), 'a one-app key cannot publish pages');
     fs.rmSync(repo, { recursive: true, force: true });
+  });
+
+  await test('apply, deploy and whoami name the instance first, once it has a name', async () => {
+    const settings = require(path.join(cpDir, 'src/lib/settings.js'));
+    await settings.setSetting('platform.instance_name', 'SAFE Budget', 'test');
+    try {
+      for (const args of [['whoami'], ['apply'], ['deploy', 'cliapp']]) {
+        const { out } = await cli(args, { expectFail: args[0] === 'deploy' });
+        assert.strictEqual(out.split('\n')[0], `Instance: SAFE Budget (${url})`, `${args.join(' ')}: ${out}`);
+      }
+      // status is not one of them: it prints JSON
+      const { out } = await cli(['status', 'cliapp']);
+      assert.ok(!out.includes('Instance:'), out);
+    } finally {
+      // Back to no setting at all. setSetting also clears the server's settings cache.
+      await settings.setSetting('platform.instance_name', 'Astrodock', 'test');
+      await db.delete(schema.platformSettings).where(eq(schema.platformSettings.key, 'platform.instance_name'));
+    }
+  });
+
+  await test('an instance from before names existed is named by its address', async () => {
+    const { instanceName, instanceLine } = require(path.join(repoRoot, 'packages/cli/src/instance.js'));
+    const http = require('node:http');
+    const old = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ configured: true, hasAdmin: true, adminSubdomain: 'admin', complete: true }));
+    }).listen(0);
+    await new Promise((r) => old.once('listening', r));
+    const oldUrl = `http://127.0.0.1:${old.address().port}`;
+    try {
+      assert.strictEqual(await instanceName(oldUrl), '');
+      assert.strictEqual(instanceLine('', `${oldUrl}/`), `Instance: ${oldUrl}`);
+      assert.strictEqual(await instanceName('http://127.0.0.1:1'), '', 'unreachable is no name, not an error');
+    } finally { old.close(); }
   });
 
   await test('apps lists the new app', async () => {
