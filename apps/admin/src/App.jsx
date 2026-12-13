@@ -25,6 +25,7 @@ import ApprovePage from './pages/ApprovePage';
 import WelcomePage from './pages/WelcomePage';
 import ServerPage from './pages/ServerPage';
 import ReauthModal from './components/ReauthModal';
+import { InstanceNameContext, DEFAULT_INSTANCE_NAME, tabTitle } from './lib/instance';
 import './App.css';
 
 // What the footer dot is allowed to claim.
@@ -77,6 +78,16 @@ function needsSignInSetup(me) {
   return !!f && !f.password && !(f.passkeys || []).length;
 }
 
+// An owner with only a password, such as one the setup wizard made, cannot
+// approve anything an agent asks for. The Welcome step sets up a passkey or an
+// authenticator app first. "Set Up Later" holds it off for this browser session;
+// approval pages and Overview still say what is missing.
+const FACTOR_LATER = 'astrodock_factor_later';
+function needsApprovalSetup(me) {
+  if (!me || me.role !== 'owner' || me.canApprove !== false || needsSignInSetup(me)) return false;
+  try { return sessionStorage.getItem(FACTOR_LATER) !== '1'; } catch { return true; }
+}
+
 function Crumbs({ pathname }) {
   const [first, second] = pathname.replace(/^\/+/, '').split('/');
   const name = SECTIONS[first];
@@ -114,10 +125,12 @@ export default function App() {
   // password is its first step, and the account refresh would otherwise swap
   // in the dashboard before the authenticator app is set up.
   const [welcoming, setWelcoming] = useState(false);
-  useEffect(() => { if (needsSignInSetup(me)) setWelcoming(true); }, [me]);
+  useEffect(() => { if (needsSignInSetup(me) || needsApprovalSetup(me)) setWelcoming(true); }, [me]);
   const [platform, setPlatform] = useState(null);
   const navigate = useNavigate();
   const location = useLocation();
+  // The tab says which instance this is: "<Name> · Astrodock".
+  useEffect(() => { document.title = tabTitle(setup?.instanceName); }, [setup?.instanceName]);
 
   function toggleTheme() {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -203,16 +216,19 @@ export default function App() {
 
   if (setup === null) return null; // one paint, not a flash of the wrong screen
 
+  const instanceName = setup.instanceName || DEFAULT_INSTANCE_NAME;
+  const wrap = (node) => <InstanceNameContext.Provider value={instanceName}>{node}</InstanceNameContext.Provider>;
+
   // Unconfigured platform: the wizard takes over regardless of route or session.
   // It covers both halves of a fresh install — no administrator yet, and/or no
   // domain yet — so an operator who set ADMIN_EMAIL in .env still lands on the
   // domain step rather than a dashboard pointing at nowhere.
   if (!setup.complete) {
-    return <SetupPage status={setup} />;
+    return wrap(<SetupPage status={setup} />);
   }
 
   if (!isAuthed) {
-    return (
+    return wrap(
       <Routes>
         <Route path="/login" element={<LoginPage onLogin={handleLogin} />} />
         <Route path="*" element={<ToLogin />} />
@@ -222,9 +238,28 @@ export default function App() {
 
   // Nothing else until this account can sign in again on its own.
   if (welcoming || needsSignInSetup(me)) {
-    return (
+    // A password-only owner (the approvals step) stays on the page they opened,
+    // such as an approval link. The hosted owner's first visit goes to Overview.
+    const approvalsOnly = !needsSignInSetup(me) && !!me?.factors?.password;
+    const done = () => {
+      setWelcoming(false); setMeVersion((v) => v + 1);
+      const to = takeNext();
+      if (to) navigate(to);
+      else if (!approvalsOnly) navigate('/overview');
+    };
+    return wrap(
       <div className="solo">
-        <WelcomePage email={me?.email} onDone={() => { setWelcoming(false); setMeVersion((v) => v + 1); navigate(takeNext() || '/overview'); }} />
+        {reauthAsk && (
+          <ReauthModal
+            onConfirm={() => { reauthAsk.resolve(true); setReauthAsk(null); }}
+            onCancel={() => { reauthAsk.resolve(false); setReauthAsk(null); }}
+          />
+        )}
+        <WelcomePage email={me?.email} hasPassword={approvalsOnly} onDone={done}
+          onLater={approvalsOnly ? () => {
+            try { sessionStorage.setItem(FACTOR_LATER, '1'); } catch { /* private mode */ }
+            setWelcoming(false);
+          } : undefined} />
       </div>
     );
   }
@@ -232,7 +267,7 @@ export default function App() {
   // A creator (the hosted artifacts service) reaches artifacts and nothing
   // else, so the dashboard shows exactly that.
   if (me && me.role === 'creator') {
-    return (
+    return wrap(
       <div className="app">
         <header className="topbar">
           <Link className="tb-brand" to="/artifacts">
@@ -268,7 +303,7 @@ export default function App() {
     );
   }
 
-  return (
+  return wrap(
     <div className="app">
       {reauthAsk && (
         <ReauthModal
@@ -287,6 +322,7 @@ export default function App() {
             </svg>
           </span>
           <span className="logo-text">ASTRO<span className="logo-text-dim">DOCK</span></span>
+          {instanceName !== DEFAULT_INSTANCE_NAME && <span className="tb-instance" title={instanceName}>{instanceName}</span>}
         </Link>
         <div className="tb-crumbs"><Crumbs pathname={location.pathname} /></div>
         {/* What state the platform is in, and which version it is. Read from the

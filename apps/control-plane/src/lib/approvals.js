@@ -97,6 +97,10 @@ function requiredBody(row, extra = {}) {
 // to the operators' phones, each with the link. Best effort: a request that
 // cannot be delivered still waits in the dashboard.
 async function notifyApprovers({ subject, text, link }) {
+  // Prefixed with the instance's name, so someone running more than one knows
+  // which is asking.
+  const name = await require('./instance').getName();
+  subject = `[${name}] ${subject}`;
   try {
     const owners = await db.select({ email: schema.users.email }).from(schema.users)
       .where(and(eq(schema.users.operatorRole, 'owner'), eq(schema.users.isActive, true)));
@@ -104,7 +108,7 @@ async function notifyApprovers({ subject, text, link }) {
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const html = `<p>${esc(text)}</p>`
       + (link ? `<p><a href="${esc(link)}">${esc(link)}</a></p>` : '')
-      + '<p style="color:#888;font-size:12px">Astrodock</p>';
+      + `<p style="color:#888;font-size:12px">${esc(name)}</p>`;
     await Promise.all(owners.map((o) => sendEmail({ to: o.email, subject, html }).catch(() => null)));
   } catch { /* the dashboard still has it */ }
   try {
@@ -129,7 +133,7 @@ async function spendAllowance(req, { summary, details }) {
     message, actorType: 'token', actor: auth.name || 'token', ip: req.ip || '',
     meta: { details, left: left.appAllowance }
   }).catch(() => {});
-  await notifyApprovers({ subject: `Astrodock: ${summary}`, text: message, link: null });
+  await notifyApprovers({ subject: `New app: ${summary}`, text: message, link: null });
   return left.appAllowance;
 }
 

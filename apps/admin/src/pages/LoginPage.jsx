@@ -2,8 +2,10 @@ import { useState, useEffect } from 'react';
 import * as api from '../lib/api';
 import { login, setToken } from '../lib/api';
 import * as webauthn from '../lib/webauthn';
+import { useInstanceName, DEFAULT_INSTANCE_NAME } from '../lib/instance';
 
 export default function LoginPage({ onLogin }) {
+  const instanceName = useInstanceName();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -118,7 +120,7 @@ export default function LoginPage({ onLogin }) {
           </div>
           <span className="logo-text-lg">Astrodock</span>
         </div>
-        <p className="login-subtitle">Admin Control Plane</p>
+        <p className="login-subtitle">{instanceName !== DEFAULT_INSTANCE_NAME ? instanceName : 'Admin Control Plane'}</p>
         {error && <div className="error">{error}</div>}
         {googleTicket && (
           <p className="login-subtitle">Signed in with Google. One more step.</p>

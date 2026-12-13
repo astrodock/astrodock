@@ -37,8 +37,8 @@ const { loginPage } = require('./oauth')._internal;
 
 const router = express.Router();
 
-// The platform has no name setting yet; MOBILE_DESIGN.md says to fall back to this.
-const PLATFORM_NAME = 'Astrodock';
+// The instance's name (Settings), "Astrodock" until the owner changes it.
+const platformName = () => require('../lib/instance').getName();
 
 function logAttempt(email, appId, result, ip) {
   db.insert(schema.authLogs).values({ email: email || '', appId: appId || '', result, ip: ip || '' }).catch(() => {});
@@ -68,7 +68,7 @@ router.get('/.well-known/astrodock.json', async (req, res, next) => {
     const relay = await push.relay();
     res.json({
       astrodock: 1,
-      name: PLATFORM_NAME,
+      name: await platformName(),
       version: require('../lib/version').resolve().version,
       baseDomain: config.baseDomain,
       authUrl: config.authBaseUrl(),
@@ -140,7 +140,7 @@ router.get('/mobile/authorize', authorizeLimiter, async (req, res, next) => {
     }
 
     res.type('html').send(loginPage({
-      appName: PLATFORM_NAME,
+      appName: await platformName(),
       appId: '',
       redirectUri: '',
       state,

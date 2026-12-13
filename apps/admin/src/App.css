@@ -1702,3 +1702,11 @@ button.sm { padding:4px 10px; font-size:12px; white-space:nowrap; }
 .err-detail { display:grid; grid-template-columns:110px 1fr; gap:4px 12px; margin:0 0 10px; font-size:13px; }
 .err-detail dt { color:var(--text-3); }
 .err-detail dd { margin:0; }
+
+/* No passkey or authenticator app yet: set apart by a rule, not a tinted box. */
+.factor-notice { margin:0 0 24px; padding-top:12px; border-top:1px solid var(--warning); display:flex; gap:16px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }
+.factor-notice p { margin:0; flex:1 1 320px; font-size:13.5px; color:var(--text-2); line-height:1.55; }
+.factor-notice b { color:var(--text); font-weight:600; }
+.factor-return { margin:0 0 24px; padding-top:12px; border-top:1px solid var(--line); font-size:13.5px; color:var(--text-2); line-height:1.55; }
+.tb-instance { margin-left:10px; padding-left:10px; border-left:1px solid var(--line); font-size:13px; font-weight:600; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:220px; }
+@media (max-width: 600px) { .tb-instance { max-width:120px; } }

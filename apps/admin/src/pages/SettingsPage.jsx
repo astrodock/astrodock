@@ -249,6 +249,16 @@ export default function SettingsPage() {
         </div>
       )}
 
+      <SettingsGroup
+        title="Instance"
+        description="What this instance is called, so it can be told apart from any other you run."
+        keys={['platform.instance_name']}
+        settings={settings}
+        onSave={api.updateSettings}
+        // The name is in the tab, the top bar and every page, read at load.
+        onSaved={() => { load(); window.location.reload(); }}
+      />
+
       <AboutSection diagnostics={diagnostics} />
 
       {/* Notifications */}

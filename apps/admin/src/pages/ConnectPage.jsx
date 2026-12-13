@@ -4,6 +4,8 @@ import * as api from '../lib/api';
 import PageHeader from '../components/PageHeader';
 import ProofPrompt from '../components/ProofPrompt';
 import Select from '../components/Select';
+import NeedsFactorNotice from '../components/NeedsFactorNotice';
+import { useInstanceName } from '../lib/instance';
 
 // The person's side of `astrodock login`.
 //
@@ -24,11 +26,12 @@ function Row({ label, children }) {
 }
 
 function CodeEntry() {
+  const name = useInstanceName();
   const navigate = useNavigate();
   const [code, setCode] = useState('');
   return (
     <div className="settings-page">
-      <PageHeader title="Approve an Agent" description="Enter the code your terminal shows after astrodock login." />
+      <PageHeader title={`Approve an Agent on ${name}`} description="Enter the code your terminal shows after astrodock login." />
       <form className="field-panel" onSubmit={(e) => { e.preventDefault(); if (code.trim()) navigate(`/connect/${code.trim().toUpperCase()}`); }}>
         <div className="field">
           <div className="lab"><b>Code</b><span className="desc">Eight letters, like BCDF-GHJK.</span></div>
@@ -43,6 +46,7 @@ function CodeEntry() {
 }
 
 export default function ConnectPage() {
+  const name = useInstanceName();
   const { code } = useParams();
   const [login, setLogin] = useState(null);
   const [apps, setApps] = useState([]);
@@ -82,7 +86,7 @@ export default function ConnectPage() {
   if (error && !login) {
     return (
       <div className="settings-page">
-        <PageHeader title="Approve an Agent" />
+        <PageHeader title={`Approve an Agent on ${name}`} />
         <div className="error">{error}</div>
       </div>
     );
@@ -110,10 +114,11 @@ export default function ConnectPage() {
 
   return (
     <div className="settings-page">
-      <PageHeader title="Approve an Agent"
+      <PageHeader title={`Approve an Agent on ${name}`}
         description="An agent ran astrodock login and is asking for an access key. Approve only if the check code below is the one in your terminal. If you did not run astrodock login just now, decline." />
 
       {error && <div className="error">{error}</div>}
+      {pending && <NeedsFactorNotice />}
 
       <div className="sec-head"><div><h2>Request</h2></div></div>
       <div className="field-panel">

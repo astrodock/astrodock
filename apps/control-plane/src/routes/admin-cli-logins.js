@@ -26,6 +26,14 @@ async function load(req, res) {
   return row;
 }
 
+// Pending sign-ins, or with ?view=history the ones that were answered or ran
+// out. Listing decides nothing: each row links to /connect/<code>.
+router.get('/', async (req, res) => {
+  try {
+    res.json({ logins: await cliLogin.list({ history: req.query.view === 'history' }) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 router.get('/:code', async (req, res) => {
   try {
     const row = await load(req, res);

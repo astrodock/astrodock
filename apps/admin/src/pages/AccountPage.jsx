@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import * as api from '../lib/api';
 import ReauthModal from '../components/ReauthModal';
 import PasswordModal from '../components/PasswordModal';
@@ -11,14 +12,31 @@ import RecoveryCodesModal from '../components/RecoveryCodesModal';
 // Built on the same field-panel / seg / chip vocabulary as Settings, so this reads
 // as part of the dashboard rather than a bolted-on security page.
 
+// Arriving from an approval page that could not approve (NeedsFactorNotice):
+// ?add=passkey&next=/connect/ABCD-EFGH. Once the account holds a passkey or an
+// authenticator app, it goes back there.
+function safeNext(v) {
+  return typeof v === 'string' && v.startsWith('/') && !v.startsWith('//') ? v : '';
+}
+
 export default function AccountPage({ theme, onToggleTheme, onSignOut }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [reauth, setReauth] = useState(null);
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const adding = params.get('add') === 'passkey';
+  const next = safeNext(params.get('next'));
 
   const load = () => api.getAccount().then(setData).catch((e) => setError(e.message));
   useEffect(() => { load(); }, []);
+
+  useEffect(() => {
+    if (!adding || !data) return;
+    if (data.canApprove && next) { navigate(next, { replace: true }); return; }
+    document.getElementById('passkeys')?.scrollIntoView({ block: 'center' });
+  }, [adding, next, data, navigate]);
 
   // Any protected action: run it, and if the server wants a fresh factor, ask once
   // and retry — rather than dropping the operator back at a sign-in screen.
@@ -66,6 +84,12 @@ export default function AccountPage({ theme, onToggleTheme, onSignOut }) {
           ? <button className="danger" onClick={onSignOut}>Sign Out</button>
           : undefined} />
 
+      {adding && !data.canApprove && (
+        <p className="factor-return">
+          <b>Add a passkey below</b>, or an authenticator app. Approving what your agents ask for needs one of them.
+          {next && <> When it is added, you go back to the request. <Link to={next}>Back Without Adding</Link></>}
+        </p>
+      )}
       {error && <div className="error">{error}</div>}
       {msg && <div className="provision-banner"><strong>{msg}</strong></div>}
       {reauth && (
@@ -158,9 +182,9 @@ const bufToB64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b)))
 
 // One sign-in method: a cell in the grid, with its state on the right of the
 // title and its actions along the bottom.
-function Card({ title, status, children, foot }) {
+function Card({ id, title, status, children, foot }) {
   return (
-    <div className="acct-card">
+    <div className="acct-card" id={id}>
       <div className="acct-card-head"><h3>{title}</h3>{status}</div>
       {children}
       {foot && <div className="acct-card-foot">{foot}</div>}
@@ -202,6 +226,7 @@ function Passkeys({ data, guarded }) {
 
   return (
     <Card
+      id="passkeys"
       title="Passkeys"
       status={<span className={`statusbadge ${list.length ? 'running' : 'stopped'}`}>{list.length ? `${list.length} Active` : 'None'}</span>}
       foot={supported ? (

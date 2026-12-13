@@ -140,7 +140,9 @@ router.get('/status', async (req, res) => {
       if (!auth || auth.type !== 'admin') {
         return res.json({
           configured: config.isConfigured(), hasAdmin, needsClaim: false,
-          adminSubdomain: config.adminSubdomain, complete
+          adminSubdomain: config.adminSubdomain, complete,
+          // Not secret: the sign-in page and the CLI show it before anyone signs in.
+          instanceName: await require('../lib/instance').getName()
         });
       }
     }
@@ -158,6 +160,7 @@ router.get('/status', async (req, res) => {
       version: require('../lib/version').resolve().version,
       baseDomain: config.baseDomain || '',
       adminSubdomain: config.adminSubdomain,
+      instanceName: await require('../lib/instance').getName(),
       tlsMode: config.tlsMode,
       acmeEmail: config.acmeEmail || '',
       publicIp: config.publicIp || '',
@@ -356,12 +359,23 @@ router.post('/owner-link/exchange', require('../middleware/rateLimiter').adminLo
   }
 });
 
+// The wizard asks for the instance name with the domain. Saved only for the
+// owner, the one person Settings lets change it. A blank name keeps the default.
+async function saveInstanceName(req) {
+  const body = req.body || {};
+  if (body.instanceName === undefined || req.auth?.role !== 'owner') return;
+  const name = require('../lib/instance').clean(body.instanceName);
+  if (!name) return;
+  await require('../lib/settings').setSetting('platform.instance_name', name, req.auth.email);
+}
+
 // Skip the domain step for now. Nothing is configured — this only records that the
 // operator made the choice, so the wizard stops blocking the dashboard. Setting a
 // domain later clears it.
 router.post('/defer', requireAdmin, permit('platform:write'), async (req, res) => {
   try {
     const actor = actorFromAuth(req.auth);
+    await saveInstanceName(req);
     await setSetupDeferred(true, actor.actor);
     await emitEvent({
       category: 'audit', type: 'setup.domain_deferred', severity: 'info',
@@ -412,6 +426,7 @@ router.post('/domain', requireAdmin, permit('platform:write'), confirmIfConfigur
 
     const previous = config.baseDomain;
     const actor = actorFromAuth(req.auth);
+    await saveInstanceName(req);
     const applied = await setBootstrap({ baseDomain, tlsMode: mode, acmeEmail: email }, actor.actor);
     // A domain now exists, so the "I'll do it later" state is no longer meaningful.
     await setSetupDeferred(false, actor.actor).catch(() => {});

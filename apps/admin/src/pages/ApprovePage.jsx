@@ -3,6 +3,8 @@ import { useParams, Link } from 'react-router-dom';
 import * as api from '../lib/api';
 import PageHeader from '../components/PageHeader';
 import ProofPrompt from '../components/ProofPrompt';
+import NeedsFactorNotice from '../components/NeedsFactorNotice';
+import { useInstanceName } from '../lib/instance';
 
 // What an access key asked to do beyond its own app: create an app, put an app
 // at a custom domain, or give an app someone who already has an account. The
@@ -98,23 +100,65 @@ function who(p) {
   return p ? (p.name || p.email) : '';
 }
 
+// A pending `astrodock login`, as the Approvals page lists it. Opening it is the
+// only way to decide it: /connect/<code> shows the whole request and asks for a
+// passkey or authenticator code.
+function signInTitle(l) {
+  return `Agent Sign-In from ${l.computer || 'an Unnamed Computer'}`;
+}
+
+function signInOutcome(l) {
+  if (l.status === 'consumed') return { label: 'Approved, Key Collected', cls: 'running' };
+  if (l.status === 'approved') return { label: 'Approved, Not Collected Yet', cls: 'running' };
+  if (l.status === 'denied') return { label: 'Declined', cls: 'down' };
+  if (l.status === 'expired' && l.decidedAt) return { label: 'Approved, Never Collected', cls: 'stopped' };
+  if (l.status === 'expired') return { label: 'Expired, No Answer', cls: 'stopped' };
+  return { label: 'Waiting', cls: 'stopped' };
+}
+
 function Pending() {
+  const name = useInstanceName();
   const [list, setList] = useState(null);
   const [history, setHistory] = useState(null);
+  const [logins, setLogins] = useState(null);
+  const [loginHistory, setLoginHistory] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
     api.getApprovals().then((d) => setList(d.approvals || [])).catch((e) => setError(e.message));
     api.getApprovalHistory().then((d) => setHistory(d.approvals || [])).catch((e) => setError(e.message));
+    // Sign-ins are for people who can give out keys. Anyone else sees none.
+    api.getCliLogins().then((d) => setLogins(d.logins || [])).catch(() => setLogins([]));
+    api.getCliLoginHistory().then((d) => setLoginHistory(d.logins || [])).catch(() => setLoginHistory([]));
   }, []);
+  const waiting = list && logins ? list.length + logins.length : null;
+  // One history, newest first: approvals and sign-ins side by side.
+  const past = history && loginHistory
+    ? [
+      ...history.map((a) => ({ type: 'approval', at: a.createdAt, a })),
+      ...loginHistory.map((l) => ({ type: 'login', at: l.createdAt, l }))
+    ].sort((x, y) => new Date(y.at) - new Date(x.at))
+    : null;
   return (
     <div className="settings-page">
-      <PageHeader title="Approvals" description="What your agents asked to do beyond the app their key is for." />
+      <PageHeader title="Approvals" description={`What your agents asked for on ${name}: a key from astrodock login, or something beyond the app their key is for.`} />
       {error && <div className="error">{error}</div>}
 
       <div className="sec-head"><div><h2>Waiting</h2></div></div>
-      {list && !list.length && <p className="hint">Nothing is waiting.</p>}
-      {list && list.length > 0 && (
+      {waiting === 0 && <p className="hint">Nothing is waiting.</p>}
+      {waiting > 0 && (
         <div className="field-panel">
+          {logins.map((l) => (
+            <div className="field" key={l.userCode}>
+              <div className="lab">
+                <b>{signInTitle(l)}</b>
+                <span className="desc">
+                  Check code <code>{l.checkCode}</code>. Folder {l.folder || 'not given'}.
+                  {l.app ? ` App ${l.app.name} (${l.app.slug}).` : ' No app.json.'} Asked {when(l.createdAt)}.
+                </span>
+              </div>
+              <div className="ctl"><Link to={`/connect/${l.userCode}`}>Review</Link></div>
+            </div>
+          ))}
           {list.map((a) => (
             <div className="field" key={a.id}>
               <div className="lab"><b>{a.summary}</b><span className="desc">Asked by key "{a.tokenName}", {when(a.createdAt)}</span></div>
@@ -125,12 +169,24 @@ function Pending() {
       )}
 
       <div className="sec-head approvals-history-head"><div><h2>History</h2><p>Requests that were answered or expired, newest first.</p></div></div>
-      {history && !history.length && <p className="hint">No past requests yet.</p>}
-      {history && history.length > 0 && (
+      {past && !past.length && <p className="hint">No past requests yet.</p>}
+      {past && past.length > 0 && (
         <table className="data-table approvals-history">
-          <thead><tr><th>Request</th><th>Key</th><th>Outcome</th><th>Decided By</th><th>Asked</th></tr></thead>
+          <thead><tr><th>Request</th><th>From</th><th>Outcome</th><th>Decided By</th><th>Asked</th></tr></thead>
           <tbody>
-            {history.map((a) => {
+            {past.map(({ type, a, l }) => {
+              if (type === 'login') {
+                const o = signInOutcome(l);
+                return (
+                  <tr key={`login-${l.userCode}`}>
+                    <td><Link to={`/connect/${l.userCode}`}>{signInTitle(l)}</Link><div className="approvals-kind">Agent Sign-In{l.app ? `, ${l.app.name}` : ''}</div></td>
+                    <td>{l.folder || l.computer || 'Not given'}</td>
+                    <td><span className={`statusbadge ${o.cls}`}>{o.label}</span></td>
+                    <td>{l.decidedBy ? <>{who(l.decidedBy)}<div className="approvals-kind">{when(l.decidedAt)}</div></> : <span className="approvals-kind">Nobody</span>}</td>
+                    <td>{when(l.createdAt)}</td>
+                  </tr>
+                );
+              }
               const o = outcomeOf(a);
               return (
                 <tr key={a.id}>
@@ -150,6 +206,7 @@ function Pending() {
 }
 
 export default function ApprovePage() {
+  const name = useInstanceName();
   const { id } = useParams();
   const [a, setA] = useState(null);
   const [error, setError] = useState('');
@@ -185,9 +242,10 @@ export default function ApprovePage() {
 
   return (
     <div className="settings-page">
-      <PageHeader title={KINDS[a.kind] || 'Approval'}
+      <PageHeader title={`${KINDS[a.kind] || 'Approval'} on ${name}`}
         description={`An agent using the key "${a.tokenName}" asked for this. It is waiting for your answer.`} />
       {error && <div className="error">{error}</div>}
+      {pending && <NeedsFactorNotice />}
 
       <div className="field-panel">
         <Row label="Request">{a.summary}</Row>

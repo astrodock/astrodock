@@ -3,17 +3,23 @@ import QRCode from 'qrcode';
 import * as api from '../lib/api';
 import * as webauthn from '../lib/webauthn';
 import PageHeader from '../components/PageHeader';
+import { useInstanceName } from '../lib/instance';
 
 // First visit for an owner the hosted service created: the account has no way
 // to sign in yet, so this page sets one up before anything else.
+//
+// Also the step after the setup wizard for a self-hosted owner, who has only a
+// password (`hasPassword`). Approving anything an agent asks for needs a passkey
+// or an authenticator app, so it is set up here, before the first approval link
+// arrives, instead of being discovered on that page.
 //
 // A passkey is offered first and recommended. It is also what approving an
 // agent asks for, and it cannot be read out to anyone. The alternative is a
 // password plus an authenticator app: the password to sign in, the app's codes
 // for approvals.
 
-function PasswordAndApp({ onDone }) {
-  const [step, setStep] = useState('password');
+function PasswordAndApp({ onDone, hasPassword = false }) {
+  const [step, setStep] = useState(hasPassword ? 'app' : 'password');
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
   const [setup, setSetup] = useState(null);
@@ -91,7 +97,8 @@ function PasswordAndApp({ onDone }) {
   );
 }
 
-export default function WelcomePage({ email, onDone }) {
+export default function WelcomePage({ email, onDone, hasPassword = false, onLater }) {
+  const name = useInstanceName();
   const [alt, setAlt] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -111,8 +118,13 @@ export default function WelcomePage({ email, onDone }) {
 
   return (
     <div className="settings-page welcome-page">
-      <PageHeader title="Set Up Sign-In"
-        description={`This is your Astrodock dashboard${email ? `, for ${email}` : ''}. Choose how you sign in. You use the same thing to approve what your agents do.`} />
+      {hasPassword ? (
+        <PageHeader title="Set Up Approvals"
+          description={`Approving what your agents ask for on ${name}, such as a key from astrodock login, needs a passkey or an authenticator app${email ? ` on ${email}` : ''}. Your password alone is not enough.`} />
+      ) : (
+        <PageHeader title="Set Up Sign-In"
+          description={`This is your ${name} dashboard${email ? `, for ${email}` : ''}. Choose how you sign in. You use the same thing to approve what your agents do.`} />
+      )}
       {error && <div className="error">{error}</div>}
 
       {!alt ? (
@@ -131,18 +143,26 @@ export default function WelcomePage({ email, onDone }) {
               </button>
             </div>
           </div>
-          {!supported && <p className="hint">This browser does not support passkeys. Use a password and authenticator app instead.</p>}
+          {!supported && <p className="hint">This browser does not support passkeys. Use {hasPassword ? 'an' : 'a password and'} authenticator app instead.</p>}
           <p style={{ marginTop: 14 }}>
-            <button type="button" className="link-btn" onClick={() => setAlt(true)}>Use a Password and Authenticator App Instead</button>
+            <button type="button" className="link-btn" onClick={() => setAlt(true)}>
+              {hasPassword ? 'Use an Authenticator App Instead' : 'Use a Password and Authenticator App Instead'}
+            </button>
           </p>
         </div>
       ) : (
         <>
-          <PasswordAndApp onDone={onDone} />
+          <PasswordAndApp onDone={onDone} hasPassword={hasPassword} />
           <p style={{ marginTop: 14 }}>
             <button type="button" className="link-btn" onClick={() => setAlt(false)}>Use a Passkey Instead</button>
           </p>
         </>
+      )}
+      {onLater && (
+        <p className="hint" style={{ marginTop: 22 }}>
+          <button type="button" className="link-btn" onClick={onLater}>Set Up Later</button>
+          {' '}Until then, approval pages ask you to add one first.
+        </p>
       )}
     </div>
   );

@@ -114,14 +114,15 @@ export const claimAdmin = (token_, email, password, name) =>
   setupRequest('/claim', { method: 'POST', body: JSON.stringify({ token: token_, email, password, name }) });
 export const checkSetupDns = (baseDomain, observedIp) =>
   setupRequest('/check-dns', { method: 'POST', body: JSON.stringify({ baseDomain, observedIp }) });
-export const deferSetupDomain = () => setupRequest('/defer', { method: 'POST' });
+export const deferSetupDomain = (instanceName) =>
+  setupRequest('/defer', { method: 'POST', body: JSON.stringify({ instanceName }) });
 export const exchangeHandoff = (nonce) =>
   setupRequest('/handoff', { method: 'POST', body: JSON.stringify({ nonce }) });
 export const getDnsProviders = () => setupRequest('/dns/providers');
 export const createDnsRecord = (provider, token, baseDomain, observedIp) =>
   setupRequest('/dns/create', { method: 'POST', body: JSON.stringify({ provider, token, baseDomain, observedIp }) });
-export const setSetupDomain = (baseDomain, tlsMode, acmeEmail) =>
-  setupRequest('/domain', { method: 'POST', body: JSON.stringify({ baseDomain, tlsMode, acmeEmail }) });
+export const setSetupDomain = (baseDomain, tlsMode, acmeEmail, instanceName) =>
+  setupRequest('/domain', { method: 'POST', body: JSON.stringify({ baseDomain, tlsMode, acmeEmail, instanceName }) });
 
 // Users
 export const getUsers = () => request('/users');
@@ -221,6 +222,8 @@ export const proofOptions = () => request('/proof');
 export const proofPasskeyOptions = (target) => request('/proof/passkey/options', { method: 'POST', body: JSON.stringify({ for: target }) });
 
 // `astrodock login`, the person's side.
+export const getCliLogins = () => request('/cli-logins');
+export const getCliLoginHistory = () => request('/cli-logins?view=history');
 export const getCliLogin = (code) => request(`/cli-logins/${encodeURIComponent(code)}`);
 export const approveCliLogin = (code, body) =>
   request(`/cli-logins/${encodeURIComponent(code)}/approve`, { method: 'POST', body: JSON.stringify(body), verifiesCredential: true });

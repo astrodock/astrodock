@@ -58,7 +58,10 @@ router.get('/', async (req, res) => {
         id: s.id, ip: s.ip, userAgent: s.userAgent, createdAt: s.createdAt,
         lastSeenAt: s.lastSeenAt, current: s.id === req.auth.sessionId
       })),
-      reauthFresh: sessions.reauthIsFresh(req.auth.reauthAt)
+      reauthFresh: sessions.reauthIsFresh(req.auth.reauthAt),
+      // Approving an agent needs a working passkey or an authenticator app.
+      // The dashboard sends an owner without either to set one up.
+      canApprove: await require('../lib/strong-factor').canApprove(user)
     });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

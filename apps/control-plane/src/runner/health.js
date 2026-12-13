@@ -67,41 +67,43 @@ function probe(app) {
   });
 }
 
-function downEmail(app, state) {
+function downEmail(app, state, name = 'Astrodock') {
   return {
     to: config.email.alertTo,
-    subject: `[Astrodock] ${app.name} is DOWN`,
-    html: `<h2 style="color:#dc2626">App Down</h2><p><strong>${app.name}</strong> (${app.slug}) failed ${state.consecutiveFailures} consecutive health checks.</p><p>URL: ${appUrl(app)}<br>Port: ${app.port}<br>Down Since: ${state.downSince ? new Date(state.downSince).toUTCString() : '—'}</p><hr><p style="color:#888;font-size:12px">Astrodock Health Monitor</p>`
+    subject: `[${name}] ${app.name} is DOWN`,
+    html: `<h2 style="color:#dc2626">App Down</h2><p><strong>${app.name}</strong> (${app.slug}) failed ${state.consecutiveFailures} consecutive health checks.</p><p>URL: ${appUrl(app)}<br>Port: ${app.port}<br>Down Since: ${state.downSince ? new Date(state.downSince).toUTCString() : '—'}</p><hr><p style="color:#888;font-size:12px">${name} Health Monitor</p>`
   };
 }
-function recoveryEmail(app, state) {
+function recoveryEmail(app, state, name = 'Astrodock') {
   const mins = state.downSince ? Math.round((Date.now() - new Date(state.downSince).getTime()) / 60000) : '?';
   return {
     to: config.email.alertTo,
-    subject: `[Astrodock] ${app.name} has RECOVERED`,
-    html: `<h2 style="color:#0d9668">App Recovered</h2><p><strong>${app.name}</strong> (${app.slug}) is back online after ~${mins} min.</p><p>URL: ${appUrl(app)}</p><hr><p style="color:#888;font-size:12px">Astrodock Health Monitor</p>`
+    subject: `[${name}] ${app.name} has RECOVERED`,
+    html: `<h2 style="color:#0d9668">App Recovered</h2><p><strong>${app.name}</strong> (${app.slug}) is back online after ~${mins} min.</p><p>URL: ${appUrl(app)}</p><hr><p style="color:#888;font-size:12px">${name} Health Monitor</p>`
   };
 }
 
 // Health transitions flow through the event spine: each records an audit row and
 // delivers the attached email (Stage 11 generalizes delivery to configured channels).
-function emitDown(app, state) {
+async function emitDown(app, state) {
+  const name = await require('../lib/instance').getName();
   emitEvent({
     category: 'health', type: 'app.down', severity: 'critical',
     appSlug: app.slug, targetType: 'app', targetId: app.slug,
     message: `${app.name} failed ${state.consecutiveFailures} consecutive health checks`,
     meta: { port: app.port, url: appUrl(app), downSince: state.downSince },
-    email: downEmail(app, state)
+    email: downEmail(app, state, name)
   }).catch(() => {});
 }
-function emitRecovered(app, state) {
+async function emitRecovered(app, state) {
+  const name = await require('../lib/instance').getName();
   emitEvent({
     // warning (not info) so it routes alongside the down alert it clears
     category: 'health', type: 'app.recovered', severity: 'warning',
     appSlug: app.slug, targetType: 'app', targetId: app.slug,
     message: `${app.name} recovered`,
     meta: { url: appUrl(app) },
-    email: recoveryEmail(app, state)
+    email: recoveryEmail(app, state, name)
   }).catch(() => {});
 }
 

@@ -24,10 +24,21 @@ function validTarget(target) {
   return typeof target === 'string' && TARGET.test(target);
 }
 
-/** Which of the two this account holds. */
+/**
+ * Which of the two this account holds. A passkey added under a previous domain
+ * no longer works here, so it does not count.
+ */
 async function availableFor(user) {
   const f = await factors.factorsFor(user.id);
-  return { passkey: f.passkeys > 0, totp: !!f.totp };
+  const rp = passkeys.rpId();
+  const working = (f.passkeyList || []).filter((c) => !c.rpId || c.rpId === rp).length;
+  return { passkey: working > 0, totp: !!f.totp };
+}
+
+/** True when this account can approve anything at all. */
+async function canApprove(user) {
+  const a = await availableFor(user);
+  return a.passkey || a.totp;
 }
 
 async function passkeyOptions(user, target) {
@@ -51,4 +62,4 @@ async function verify(user, proof = {}, target) {
   return false;
 }
 
-module.exports = { availableFor, passkeyOptions, verify, validTarget };
+module.exports = { availableFor, canApprove, passkeyOptions, verify, validTarget };

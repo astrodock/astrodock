@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
+import { addFactorPath } from './NeedsFactorNotice';
 import * as api from '../lib/api';
 import * as webauthn from '../lib/webauthn';
 
@@ -15,6 +16,7 @@ import * as webauthn from '../lib/webauthn';
 // `target` names what is being approved ('approval:<id>' or 'cli:<code>'), so
 // the passkey challenge is for that and nothing else.
 export default function ProofPrompt({ actionLabel = 'Approve', onProof, disabled, target }) {
+  const location = useLocation();
   const [avail, setAvail] = useState(null);
   const [mode, setMode] = useState('passkey');
   const [code, setCode] = useState('');
@@ -54,8 +56,8 @@ export default function ProofPrompt({ actionLabel = 'Approve', onProof, disabled
     return (
       <div className="proof">
         <p>
-          Approving needs a passkey or an authenticator app, and this account has neither yet.
-          Add a passkey on <Link to="/account">Your Account</Link>, then come back to this page.
+          Approving needs a passkey or an authenticator app, and this account has neither yet.{' '}
+          <Link to={addFactorPath(location.pathname + location.search)}>Add a Passkey</Link>, and you come back to this page.
         </p>
       </div>
     );

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import * as api from '../lib/api';
 import EmptyState from '../components/EmptyState';
 import PageHeader from '../components/PageHeader';
+import NeedsFactorNotice from '../components/NeedsFactorNotice';
 
 function rel(dateStr) {
   if (!dateStr) return '';
@@ -78,6 +79,7 @@ export default function OverviewPage() {
         note={`updated ${rel(health.checkedAt)}`}
         description="Everything at a glance: what is running, what needs attention, and what changed recently."
       />
+      <NeedsFactorNotice ownerOnly where="overview" />
 
       <section className={`hero ${isDegraded ? 'degraded' : ''}`}>
         <div className="beacon"><span className="ring" /><span className="ring" /><span className="core" /></div>

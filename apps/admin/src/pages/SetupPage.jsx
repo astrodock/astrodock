@@ -98,6 +98,10 @@ export default function SetupPage({ status }) {
   const [baseDomain, setBaseDomain] = useState(status.baseDomain || '');
   const [tlsMode, setTlsMode] = useState(status.tlsMode === 'off' ? 'off' : 'auto');
   const [acmeEmail, setAcmeEmail] = useState(status.acmeEmail || '');
+  // Asked with the domain, so someone running more than one instance can tell
+  // them apart. Changeable later in Settings.
+  const [instanceName, setInstanceName] = useState(
+    status.instanceName && status.instanceName !== 'Astrodock' ? status.instanceName : '');
   const [dns, setDns] = useState(null);
   const [done, setDone] = useState(null);
   // `done` is the handoff payload; `finished` is whether we are showing it yet.
@@ -158,7 +162,7 @@ export default function SetupPage({ status }) {
   async function handleDefer() {
     setError(''); setBusy(true);
     try {
-      await deferSetupDomain();
+      await deferSetupDomain(instanceName.trim() || undefined);
       // Full reload rather than a route change: App.jsx decides between the wizard
       // and the dashboard from /setup/status at mount, so it has to ask again.
       window.location.assign('/');
@@ -186,7 +190,7 @@ export default function SetupPage({ status }) {
     e.preventDefault();
     setError(''); setBusy(true);
     try {
-      setDone(await setSetupDomain(baseDomain.trim(), tlsMode, acmeEmail.trim()));
+      setDone(await setSetupDomain(baseDomain.trim(), tlsMode, acmeEmail.trim(), instanceName.trim() || undefined));
       setFinished(true);
     } catch (err) {
       setError(err.message);
@@ -322,6 +326,16 @@ export default function SetupPage({ status }) {
                 <code>{status.adminSubdomain}.{baseDomain || 'your-domain.com'}</code>.
               </p>
             </div>
+
+            <label>
+              Instance Name
+              <input value={instanceName} onChange={(e) => setInstanceName(e.target.value)}
+                placeholder="Astrodock" maxLength={60} />
+              <span className="field-help">
+                Shown in the browser tab, on approval pages, in emails and alerts, and by the
+                astrodock CLI. Useful if you run more than one. Leave it blank for Astrodock.
+              </span>
+            </label>
 
             <label>
               Base Domain

@@ -57,25 +57,29 @@ async function rulesFor(event) {
   return rules.filter((r) => ruleMatches(r, event));
 }
 
+const instanceName = () => require('./instance').getName();
+
 // ── rendering ──
 function escapeHtml(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
-function renderEmail(event) {
+// `name` is the instance's name (lib/instance), so someone running more than
+// one can tell which sent it.
+function renderEmail(event, name = 'Astrodock') {
   const sevColor = { critical: '#dc2626', warning: '#d97706', info: '#0d9668' }[event.severity] || '#334155';
   const metaBlock = event.meta && Object.keys(event.meta).length
     ? `<pre style="background:#f1f5f9;padding:8px;border-radius:6px;font-size:12px">${escapeHtml(JSON.stringify(event.meta, null, 2))}</pre>` : '';
   return {
-    subject: `[Astrodock] ${event.severity.toUpperCase()} — ${event.message || event.type}`,
+    subject: `[${name}] ${event.severity.toUpperCase()} — ${event.message || event.type}`,
     html: `<h2 style="color:${sevColor}">${escapeHtml(event.message || event.type)}</h2>`
       + `<p style="color:#475569">Category: ${event.category} · Type: ${event.type}`
       + (event.appSlug ? ` · App: ${escapeHtml(event.appSlug)}` : '')
       + (event.actor && event.actor !== 'system' ? ` · By: ${escapeHtml(event.actor)}` : '') + `</p>`
-      + metaBlock + `<hr><p style="color:#888;font-size:12px">Astrodock</p>`
+      + metaBlock + `<hr><p style="color:#888;font-size:12px">${escapeHtml(name)}</p>`
   };
 }
-function webhookBody(event, format) {
-  const summary = `[Astrodock] ${event.severity.toUpperCase()} — ${event.message || event.type}`
+function webhookBody(event, format, name = 'Astrodock') {
+  const summary = `[${name}] ${event.severity.toUpperCase()} — ${event.message || event.type}`
     + (event.appSlug ? ` (${event.appSlug})` : '');
   if (format === 'slack') return { text: summary };
   if (format === 'discord') return { content: summary };
@@ -93,7 +97,7 @@ function webhookBody(event, format) {
 async function dispatchEmail(rule, event) {
   const to = (rule.target && rule.target.to) || config.email.alertTo;
   if (!to) return { status: 'skipped', target: '', error: 'no recipient configured' };
-  const content = (event.email && event.email.subject) ? event.email : renderEmail(event);
+  const content = (event.email && event.email.subject) ? event.email : renderEmail(event, await instanceName());
   try { await sendEmail({ to, subject: content.subject, html: content.html }); return { status: 'sent', target: to }; }
   catch (err) { return { status: 'failed', target: to, error: err.message }; }
 }
@@ -104,7 +108,7 @@ async function dispatchWebhook(rule, event) {
   // net-guard refuses private and internal destinations after DNS resolution and
   // does not follow redirects, so a rule (or the /test route) cannot be used to
   // probe runner:3200, postgres or the cloud metadata service.
-  const res = await netGuard.postJson(url, webhookBody(event, format), { timeoutMs: 8000 });
+  const res = await netGuard.postJson(url, webhookBody(event, format, await instanceName()), { timeoutMs: 8000 });
   if (!res.ok) return { status: 'failed', target: url, error: res.reason || 'delivery failed' };
   return { status: 'sent', target: url };
 }
@@ -115,7 +119,7 @@ async function dispatchPush(rule, event) {
   const label = users === 'operators' ? 'operators' : `${Array.isArray(users) ? users.length : 0} people`;
   try {
     const n = await require('./push').alertUsers(users, {
-      title: 'Astrodock',
+      title: await instanceName(),
       body: event.message || event.type
     });
     if (!n) return { status: 'skipped', target: label, error: 'nobody to notify' };
@@ -278,5 +282,6 @@ async function sendTest(body) {
 module.exports = {
   route, listRules, createRule, updateRule, deleteRule, sendTest,
   // exported for tests / reuse
-  ruleMatches, implicitDefaultRule, CHANNELS, SEVERITIES, CATEGORIES, FORMATS
+  ruleMatches, implicitDefaultRule, CHANNELS, SEVERITIES, CATEGORIES, FORMATS,
+  _internal: { renderEmail, webhookBody }
 };

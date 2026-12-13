@@ -69,7 +69,7 @@ export default function SettingsGroup({
             <div className="field" key={s.key}>
               <div className="lab">
                 <b>{s.label}</b>
-                {s.description && <span className="desc">{s.description}</span>}
+                {s.description && <span className="desc">{s.description}{s.locked ? ' Only the owner can change it.' : ''}</span>}
               </div>
               <div className="ctl">
                 {s.type === 'text' ? (
@@ -119,6 +119,9 @@ export default function SettingsGroup({
                     className={s.type === 'int' ? 'num' : ''}
                     type={s.type === 'int' ? 'number' : 'text'}
                     value={valueOf(s.key) ?? ''}
+                    placeholder={s.placeholder || ''}
+                    disabled={!!s.locked}
+                    title={s.locked ? 'Only the owner can change this.' : undefined}
                     onChange={(e) => setField(s, e.target.value)}
                     style={{ marginTop: 0, width: s.type === 'int' ? 90 : 260 }}
                   />

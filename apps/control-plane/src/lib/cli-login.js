@@ -17,7 +17,7 @@
 // (routes/fleet.js) and so learns the device code, but never the verifier.
 
 const crypto = require('crypto');
-const { and, eq } = require('drizzle-orm');
+const { and, or, eq, ne, lte, gt, desc, inArray } = require('drizzle-orm');
 const { validate } = require('@astrodock/schema');
 const config = require('../config');
 const { db, schema } = require('../db');
@@ -205,6 +205,48 @@ async function describe(row) {
 }
 
 /**
+ * For the Approvals page: what is waiting, or with `history` everything that is
+ * no longer waiting. A row only names the request. Deciding it still means
+ * opening /connect/<code>, where the full request is shown and the decision
+ * needs a passkey or authenticator code.
+ */
+async function list({ history = false } = {}) {
+  const now = new Date();
+  const where = history
+    ? or(ne(schema.cliLogins.status, 'pending'), lte(schema.cliLogins.expiresAt, now))
+    : and(eq(schema.cliLogins.status, 'pending'), gt(schema.cliLogins.expiresAt, now));
+  const rows = await db.select().from(schema.cliLogins).where(where)
+    .orderBy(desc(schema.cliLogins.createdAt)).limit(history ? 200 : 50);
+  const ids = [...new Set(rows.map((r) => r.approvedByUserId).filter(Boolean))];
+  const people = ids.length
+    ? await db.select({ id: schema.users.id, email: schema.users.email, name: schema.users.name })
+      .from(schema.users).where(inArray(schema.users.id, ids))
+    : [];
+  const byId = new Map(people.map((p) => [p.id, p]));
+  return rows.map((row) => {
+    const m = row.manifest || null;
+    const who = byId.get(row.approvedByUserId);
+    return {
+      userCode: formatUserCode(row.userCode),
+      checkCode: sealed.checkCode(row.codeChallenge, row.clientPublicKey),
+      status: statusOf(row),
+      // Approved, but the CLI never came back for the key before it expired.
+      collected: row.status === 'consumed',
+      source: row.source,
+      computer: row.client?.hostname || '',
+      folder: row.client?.folder || '',
+      app: m ? { slug: m.slug, name: m.name } : null,
+      kind: row.kind,
+      appSlug: row.appSlug,
+      decidedBy: who ? { email: who.email, name: who.name } : null,
+      decidedAt: row.approvedAt,
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt
+    };
+  });
+}
+
+/**
  * A person's decision. The caller has checked the person's role and factor.
  * For a one-app key, `slug` names an existing app, or the app.json's own app,
  * which is created here.
@@ -337,7 +379,7 @@ async function poll({ deviceCode, codeVerifier }) {
 }
 
 module.exports = {
-  start, poll, approve, deny, describe, findByUserCode, statusOf, manifestSummary,
+  start, poll, approve, deny, describe, list, findByUserCode, statusOf, manifestSummary,
   normalizeUserCode, formatUserCode, verifierMatches, validChallenge, keyName,
   LoginError, TTL_MS, POLL_INTERVAL_S, MAX_APP_ALLOWANCE
 };

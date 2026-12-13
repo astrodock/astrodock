@@ -92,9 +92,10 @@ async function sendTestEmail(to) {
   const cfg = await emailConfig.resolve();
   if (!emailConfig.isUsable(cfg)) throw new Error('No email provider is set up yet.');
   if (!to) throw new Error('Enter an address to send the test to.');
+  const name = await require('./instance').getName();
   await sendEmail({
     to,
-    subject: '[Astrodock] Test message',
+    subject: `[${name}] Test message`,
     html: '<h2 style="color:#0e9e6e">Email Is Working</h2>'
       + `<p style="color:#475569">Sent from your Astrodock instance via <b>${cfg.provider}</b>. `
       + 'If you can read this, alerts will reach you.</p>'

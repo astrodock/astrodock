@@ -23,7 +23,7 @@ router.use((req, res, next) => permit(req.method === 'GET' ? 'settings:read' : '
 router.get('/', async (req, res, next) => {
   try {
     res.json({
-      settings: await settings.effective(),
+      settings: await settings.effective(req.auth.role),
       diagnostics: settings.diagnostics(),
       // The port-exposure card needs a round-trip to the runner (only it can see
       // the Docker socket), so it is appended to the synchronous checks.
@@ -112,6 +112,11 @@ router.patch('/', async (req, res, next) => {
       updates['artifacts.domain'] = d;
     }
 
+    const ownerOnly = Object.keys(updates).filter((k) => settings.isOwnerOnly(k));
+    if (ownerOnly.length && req.auth.role !== 'owner') {
+      return res.status(403).json({ error: `Only the owner can change ${ownerOnly.join(', ')}.` });
+    }
+
     const changed = [];
     for (const [key, value] of Object.entries(updates)) {
       if (key === 'updates') continue;
@@ -134,7 +139,7 @@ router.patch('/', async (req, res, next) => {
     if (changed.some((k) => k.startsWith('routing.') || k === 'artifacts.domain')) {
       await require('../provision').reloadCaddyFromDb().catch(() => {});
     }
-    res.json({ settings: await settings.effective(), updated: changed });
+    res.json({ settings: await settings.effective(req.auth.role), updated: changed });
   } catch (err) { next(err); }
 });
 

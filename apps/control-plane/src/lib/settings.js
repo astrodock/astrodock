@@ -28,6 +28,14 @@ const { encryptSecret, decryptSecret } = require('./crypto');
 // The registry is the allowlist of editable keys. `default` is a thunk so it
 // reflects the current env/config at read time.
 const REGISTRY = {
+  // lib/instance.js. Owner only: it is how people tell instances apart, and it
+  // appears on the pages where they approve what an agent asks for.
+  'platform.instance_name': {
+    label: 'Instance Name', type: 'string', ownerOnly: true,
+    description: 'What this instance is called in the browser tab, the dashboard, the sign-in page, approval pages, emails, alerts and the astrodock CLI. Useful when you run more than one.',
+    placeholder: 'Astrodock',
+    default: () => 'Astrodock'
+  },
   'alerts.email_to': {
     label: 'Alert Recipient', type: 'string',
     description: 'Where health and deploy alerts are sent when a notification rule does not name its own recipient.',
@@ -274,6 +282,11 @@ function coerce(key, value) {
   if (def.minLength && value != null && value !== '' && String(value).length < def.minLength) {
     throw new Error(`${def.label} must be at least ${def.minLength} characters`);
   }
+  if (key === 'platform.instance_name') {
+    const v = require('./instance').clean(value);
+    if (!v) throw new Error('Give the instance a name.');
+    return v;
+  }
   if (def.type === 'app') {
     const v = String(value || '').trim();
     if (v && !/^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/.test(v)) throw new Error(`${key} must be an app slug`);
@@ -408,7 +421,9 @@ async function applyBootstrapSettings() {
 }
 
 // The full operational set with effective values + source, for the Settings UI.
-async function effective() {
+// `role` is the operator reading it: a setting only an owner may change is
+// returned locked to anyone else, so the page shows it without a way to edit it.
+async function effective(role) {
   const overrides = await loadOverrides();
 
   // A setting whose choices are other rows in the database cannot declare them in
@@ -451,7 +466,9 @@ async function effective() {
       description: def.description || null,
       placeholder: def.placeholder || null,
       value: raw,
-      source: has ? 'override' : 'default'
+      source: has ? 'override' : 'default',
+      ownerOnly: !!def.ownerOnly,
+      locked: !!def.ownerOnly && role !== 'owner'
     };
   });
 }
@@ -560,6 +577,7 @@ async function readiness() {
 }
 
 module.exports = {
+  isOwnerOnly: (key) => !!(REGISTRY[key] && REGISTRY[key].ownerOnly),
   getSetting, getSecretSetting, setSetting, sealPlaintextSecrets, effective, diagnostics, readiness, exposureCheck, REGISTRY, SECRET_MASK,
   setBootstrap, applyBootstrapSettings, BOOTSTRAP_REGISTRY,
   isSetupDeferred, setSetupDeferred
