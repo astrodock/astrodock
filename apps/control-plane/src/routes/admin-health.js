@@ -12,7 +12,7 @@ router.use(requireScope('apps:read'));
 
 // Platform self-health snapshot (DB / object store / runner / TLS cert).
 router.get('/platform', async (req, res) => {
-  res.json(platformHealth.getLast() || await platformHealth.probePlatform());
+  res.json(platformHealth.getLast() || await platformHealth.firstSnapshot());
 });
 
 // App health is written to app_health by the runner; read it from the DB here.

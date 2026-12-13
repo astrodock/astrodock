@@ -856,5 +856,45 @@ test('only Caddy (and loopback) may set X-Forwarded-For', () => {
   trustedProxy._set([]);
 });
 
+
+console.log('platform health');
+{
+  const ph = require('../src/lib/platform-health.js');
+  const probe = (store, runner) => ({ database: { ok: true }, objectstore: store ? { ok: true } : { ok: false, error: 'x' }, runner: runner ? { ok: true } : { ok: false, error: 'fetch failed' } });
+  const fresh = (startedAt) => ({ startedAt, failStreak: {}, wasDown: {} });
+
+  test('failures in the first 90s after start are starting, never down, and raise no alert', () => {
+    const st = fresh(0);
+    for (const t of [1000, 11000, 21000, 80000]) {
+      const snap = probe(false, false);
+      assert.deepStrictEqual(ph.assess(snap, st, t), []);
+      assert.strictEqual(snap.objectstore.starting, true);
+      assert.strictEqual(snap.runner.starting, true);
+    }
+    const ok = probe(true, true);
+    assert.deepStrictEqual(ph.assess(ok, st, 90000), [], 'recovering from starting is not a recovery alert');
+  });
+
+  test('after the grace, two failures in a row count as down and alert once; recovery alerts once', () => {
+    const st = fresh(0);
+    const t0 = ph.STARTUP_GRACE_MS + 1000;
+    const a = probe(true, false);
+    assert.deepStrictEqual(ph.assess(a, st, t0), []);
+    assert.strictEqual(a.runner.starting, true);
+    const b = probe(true, false);
+    assert.deepStrictEqual(ph.assess(b, st, t0 + 10000), [{ dep: 'runner', down: true, error: 'fetch failed' }]);
+    assert.strictEqual(b.runner.starting, undefined);
+    assert.deepStrictEqual(ph.assess(probe(true, false), st, t0 + 20000), [], 'still down: no repeat alert');
+    assert.deepStrictEqual(ph.assess(probe(true, true), st, t0 + 30000), [{ dep: 'runner', down: false }]);
+  });
+
+  test('a failure that starts during the grace and outlasts it becomes down', () => {
+    const st = fresh(0);
+    ph.assess(probe(false, true), st, 80000);
+    assert.deepStrictEqual(ph.assess(probe(false, true), st, ph.STARTUP_GRACE_MS + 1),
+      [{ dep: 'objectstore', down: true, error: 'x' }]);
+  });
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

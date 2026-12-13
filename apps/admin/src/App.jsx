@@ -36,9 +36,15 @@ import './App.css';
 function platformState(platform) {
   if (!platform) return { tone: 'unknown', label: 'Status Unknown', title: 'Could not read platform health' };
   const parts = ['database', 'objectstore', 'runner', 'cert'];
-  const down = parts.filter((k) => platform[k] && platform[k].ok === false);
-  if (!down.length) return { tone: 'ok', label: 'All Systems Normal', title: 'Database, storage, runner and certificate are all answering' };
+  // `starting` is a failure the probe has not confirmed, usually a container
+  // still coming up after a restart or update. It is not down.
+  const down = parts.filter((k) => platform[k] && platform[k].ok === false && !platform[k].starting);
+  const starting = parts.filter((k) => platform[k] && platform[k].ok === false && platform[k].starting);
   const names = { database: 'database', objectstore: 'storage', runner: 'runner', cert: 'certificate' };
+  if (!down.length && starting.length) {
+    return { tone: 'unknown', label: 'Starting Up', title: `Still starting: ${starting.map((k) => names[k]).join(', ')}` };
+  }
+  if (!down.length) return { tone: 'ok', label: 'All Systems Normal', title: 'Database, storage, runner and certificate are all answering' };
   const labels = { database: 'Database', objectstore: 'Storage', runner: 'Runner', cert: 'Certificate' };
   return {
     tone: 'bad',
