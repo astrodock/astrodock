@@ -1,6 +1,6 @@
 {
   "name": "@astrodock/control-plane",
-  "version": "0.0.45",
+  "version": "0.0.46",
   "private": true,
   "description": "Astrodock control plane — Express API, /verify auth gate, deploy orchestration, runner, health monitor.",
   "license": "PolyForm-Noncommercial-1.0.0",
