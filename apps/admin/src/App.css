@@ -676,6 +676,9 @@ button.secondary, .cancel-btn { background:var(--surface-2); color:var(--text-2)
 .rcard { display:flex; align-items:flex-start; gap:12px; padding:14px 16px; border-radius:var(--r); font-size:13.5px; }
 .rcard.ok { background:var(--accent-dim); } .rcard.warn { background:var(--warning-dim); } .rcard.crit { background:var(--danger-dim); }
 .rcard span:last-child { color:var(--text-2); } .rcard .led { margin-top:5px; }
+.pending-env { align-items:center; margin-bottom:16px; } .pending-env > div { flex:1; min-width:0; overflow-wrap:anywhere; }
+.pending-env p { margin:0; } .pending-env p + p { margin-top:6px; } .pending-env .led { margin-top:0; flex:none; } .pending-env button { flex:none; }
+@media (max-width:640px) { .pending-env { flex-wrap:wrap; } .pending-env > div { flex-basis:calc(100% - 40px); } }
 /* The page-level sticky save bar is gone: it batched unrelated settings behind
    one button and held permanent vertical space to announce "All changes saved".
    Each section now carries its own Save, next to the thing being changed. */

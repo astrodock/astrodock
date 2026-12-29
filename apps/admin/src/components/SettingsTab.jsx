@@ -144,7 +144,7 @@ export default function SettingsTab({ app, onRefresh }) {
       body: (
         <>
           <p>The current secret stops working the moment you do this. Sign-in for this app will
-            fail until you redeploy it with the new one.</p>
+            fail until you restart it with the new one.</p>
           <p className="hint">The new secret is shown once, right after. Copy it then.</p>
         </>
       ),
@@ -153,7 +153,7 @@ export default function SettingsTab({ app, onRefresh }) {
         try {
           const data = await api.rotateSecret(app.slug);
           setNewSecret(data.appSecret);
-          setSuccess(data.note || 'New secret created. Redeploy to apply.');
+          setSuccess(data.note || 'New secret created. Restart the app to apply it.');
           onRefresh();
         } catch (err) { setError(err.message); }
       }
@@ -465,7 +465,7 @@ export default function SettingsTab({ app, onRefresh }) {
           <div>
             <h2>App Secret</h2>
             <p>A private password this app uses to talk to Astrodock's sign-in service. If it ever
-              leaks, make a new one here — then redeploy so the app picks it up.</p>
+              leaks, make a new one here — then restart the app so it picks it up.</p>
           </div>
           <button onClick={handleRotateSecret}>Make a New Secret</button>
         </div>

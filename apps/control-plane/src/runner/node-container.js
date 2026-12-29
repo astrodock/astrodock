@@ -27,7 +27,8 @@ const { execFileSync, spawnSync } = require('child_process');
 const { eq } = require('drizzle-orm');
 const config = require('../config');
 const { db, schema } = require('../db');
-const { dockerLimitArgs, limitsFor } = require('../lib/isolation');
+const { limitsFor } = require('../lib/isolation');
+const start = require('./app-start');
 const { selfImage } = require('./containers');
 
 // The uid the app's code runs as, in the build and at runtime. 1000 is the
@@ -197,23 +198,13 @@ async function deployNodeContainer(app, deployRoot, env, { appendLog, setStatus,
 
       const apiPath = path.join(config.paths.apps, app.slug);
       fs.mkdirSync(apiPath, { recursive: true, mode: 0o700 });
-      const envFile = path.join(apiPath, '.docker.env');
-      fs.rmSync(envFile, { force: true });
-      const runtimeEnv = { ...env, NODE_ENV: config.env };
-      fs.writeFileSync(envFile, Object.entries(runtimeEnv)
-        .map(([k, v]) => `${k}=${String(v ?? '').replace(/\n/g, ' ')}`).join('\n') + '\n', { flag: 'wx', mode: 0o600 });
+      start.writeEnvFile(start.envFileFor(app), { ...env, NODE_ENV: config.env });
 
       const name = `app-${app.slug}`;
       const network = await require('./network').resolveDockerNetwork();
       try { docker(['rm', '-f', name]); } catch { /* not running */ }
       await appendLog(`docker run ${name} on network ${network} (${caps.memoryMb} MB, ${(caps.cpuMillis / 1000).toFixed(2)} CPU)`);
-      docker(['run', '-d', '--name', name, '--network', network, '--restart', 'unless-stopped', '--init',
-        ...dockerLimitArgs(app),
-        '--pids-limit', '1024', '--security-opt', 'no-new-privileges', '--cap-drop', 'ALL',
-        // Logs kept forever fill the disk for every app.
-        '--log-opt', 'max-size=10m', '--log-opt', 'max-file=3',
-        '--label', `astrodock.app=${app.slug}`,
-        '--env-file', envFile, tag]);
+      docker(start.dockerRunArgs(app, { network, image: tag }));
     }
 
     if (publishFrontend) {

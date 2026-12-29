@@ -30,6 +30,7 @@ Commands:
   deploy [slug] [--local]              Trigger a deploy (--local uploads the working dir, no GitHub)
   deploy:watch [slug] [--local] [--id <id>]  Trigger (or attach to) a deploy and stream its log until done
   status [slug]                        Show the app's process status
+  restart [slug]                       Restart the app with its current variables. Builds nothing
   logs [slug] [--lines N]              Print recent app logs
   set-secret <KEY> [value] [slug]      Set an env var value (asks for it, hidden, if omitted;
                                        or pipe it in)
@@ -318,6 +319,36 @@ async function cmdSetSecret(client, positional) {
   const { status, json } = await client.request('PUT', `/admin/apps/${slug}/env/${key}`, { value });
   if (status >= 400) die(json?.error || `set-secret failed (${status})`);
   console.log(`Set ${key} for "${slug}".`);
+  // An older platform has no answer here, and an app that is not running has
+  // nothing to restart.
+  const pending = await client.request('GET', `/admin/apps/${slug}/env/pending`).catch(() => null);
+  const p = pending && pending.status === 200 && pending.json ? pending.json : {};
+  if ((p.rebuild || []).includes(key)) console.log(`The running app still has the old value. ${key} is compiled in when the app is built, so it needs a deploy.`);
+  else if ((p.restart || []).includes(key)) console.log(`The running app still has the old value. To load it: astrodock restart ${slug}`);
+}
+
+async function cmdRestart(client, positional, flags) {
+  const slug = slugFromArgsOrManifest(positional, flags);
+  if (!slug) die('no slug (pass one or run from an app.json directory)');
+  const { status, json } = await client.request('POST', `/admin/apps/${slug}/restart`);
+  if (status === 422 && json?.missing) {
+    console.error('Not restarted — set these first (astrodock set-secret KEY):');
+    for (const m of json.missing) console.error(`  - ${m.key} (${m.reason})`);
+    process.exit(2);
+  }
+  if (status >= 400) die(json?.error || `restart failed (${status})`);
+  if (json?.loaded?.length) console.log(`New values loaded: ${json.loaded.join(', ')}`);
+  if (json?.rebuild?.length) console.log(`Still needs a deploy: ${json.rebuild.join(', ')} (compiled in when the app is built)`);
+  if (json?.reloaded === false) console.log('Restarted with the variables from the last deploy. Deploy once on this version of Astrodock, and a restart will load new ones.');
+  // A process that dies on start is reported as running for a moment first.
+  let proc = null;
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    proc = (await client.request('GET', `/admin/apps/${slug}/status`)).json;
+    if (proc?.status === 'errored') break;
+  }
+  if (proc?.status !== 'online') die(`"${slug}" was restarted, but it is ${proc?.status || 'not reporting'}. See: astrodock logs ${slug}`);
+  console.log(`Restarted "${slug}". It is running.`);
 }
 
 async function cmdApps(client) {
@@ -531,7 +562,7 @@ async function main(argv) {
   catch (e) { die(e.message); }
   warnIfExpiring();
   // Before anything that acts on an instance, say which one.
-  if (['whoami', 'apply', 'deploy', 'deploy:watch'].includes(command)) {
+  if (['whoami', 'apply', 'deploy', 'deploy:watch', 'restart'].includes(command)) {
     await require('./instance').printInstance(client.base);
   }
 
@@ -541,6 +572,7 @@ async function main(argv) {
       case 'deploy': { await cmdDeploy(client, positional, flags); return; }
       case 'deploy:watch': return await cmdDeployWatch(client, positional, flags);
       case 'status': return await cmdStatus(client, positional, flags);
+      case 'restart': return await cmdRestart(client, positional, flags);
       case 'logs': return await cmdLogs(client, positional, flags);
       case 'set-secret': return await cmdSetSecret(client, positional);
       case 'apps': return await cmdApps(client);

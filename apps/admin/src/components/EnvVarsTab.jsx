@@ -83,7 +83,7 @@ export default function EnvVarsTab({ app, onRefresh }) {
           <h2>Variables</h2>
           <p>
             Settings your app reads while it runs — API keys, connection strings, feature flags.
-            Changes take effect on the next deploy.
+            The app gets a change when it restarts. One used while it is being built needs a deploy.
           </p>
         </div>
         <button onClick={() => setShowBulk(true)}>Import .env</button>
@@ -118,8 +118,8 @@ export default function EnvVarsTab({ app, onRefresh }) {
               onChanged={load} onError={setError} onReveal={reveal}
               onDelete={(key) => ask({
                 title: `Delete ${key}?`,
-                body: <>The app stops receiving it on the next deploy. If the app needs it, that
-                  deploy will fail until you set it again.</>,
+                body: <>The app stops receiving it when it next restarts or deploys. If the app needs it, that
+                  is refused until you set it again.</>,
                 danger: true, confirmLabel: 'Delete',
                 onConfirm: async () => { await api.deleteEnvVar(app.slug, key); await load(); }
               })} />

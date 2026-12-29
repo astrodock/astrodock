@@ -205,6 +205,7 @@ export const bulkImportEnv = (slug, raw) =>
 // Process management
 export const getAllAppStatuses = () => request('/apps/status/all');
 export const getAppStatus = (slug) => request(`/apps/${slug}/status`);
+export const getPendingEnv = (slug) => request(`/apps/${slug}/env/pending`);
 export const restartApp = (slug) =>
   request(`/apps/${slug}/restart`, { method: 'POST' });
 export const stopApp = (slug) =>

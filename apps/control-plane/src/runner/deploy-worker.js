@@ -17,6 +17,7 @@ const processControl = require('./process-control');
 const { maskSecrets, platformSecretValues } = require('./app-ops');
 const appUsers = require('./app-user');
 const guard = require('./build-guard');
+const start = require('./app-start');
 const { appConfigFile } = appUsers;
 
 function exec(cmd, opts = {}) {
@@ -185,6 +186,7 @@ async function run() {
     // A Node app in a container of its own, when the platform is set to build
     // them that way (runner/node-container.js). Null for the other two paths.
     let containerNode = null;
+    let hasServer = true;
     const wasContainer = app.nodeIsolation === 'container';
     if (app.runtimeType === 'docker') {
       await deployDocker(app, deployRoot, env, { appendLog, setStatus, commitHash });
@@ -192,10 +194,14 @@ async function run() {
       containerNode = await require('./node-container').deployNodeContainer(app, deployRoot, env, { appendLog, setStatus, commitHash, buildMb: room.capMb });
       // Status and the probe below look at the container from here on.
       app.nodeIsolation = 'container';
+      hasServer = containerNode.hasServer;
     } else {
-      await deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb: room.capMb });
+      ({ hasServer } = await deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb: room.capMb }));
       app.nodeIsolation = 'pm2';
     }
+    // Which variables this build could have used, so a later change to one of
+    // them can say it needs another deploy (runner/app-start.js).
+    try { start.recordBuild(app, env, { hasServer }); } catch (e) { await appendLog(`(note) could not record the build's variables: ${e.message}`); }
 
     // Health probe, then the question the probe cannot answer.
     //
@@ -414,14 +420,7 @@ async function deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb 
     await appendLog('Installing server deps…');
     await appendLog(await runAsApp(apiPath, `${installCmd(apiPath, true)} 2>&1`, 'Installing server deps') || 'server deps installed');
 
-    // PM2 ecosystem with the RUNTIME env. Blank any platform-only ASTRODOCK_* not in the
-    // app's env so the runner's own secrets never leak into the running process either.
-    const ecosystemEnv = { ...env, NODE_ENV: config.env };
-    for (const key of Object.keys(process.env)) {
-      if (key.startsWith('ASTRODOCK_') && !(key in ecosystemEnv)) ecosystemEnv[key] = '';
-    }
-
-    const appCfg = { name: app.slug, script: 'server.js', cwd: apiPath, log_date_format: 'YYYY-MM-DD HH:mm:ss', env: ecosystemEnv };
+    const appCfg = { name: app.slug, script: 'server.js', cwd: apiPath, log_date_format: 'YYYY-MM-DD HH:mm:ss', env: start.pm2Env(env) };
     if (ids) { appCfg.uid = appUser; appCfg.gid = appUser; }
     // The PM2 config lives outside the app's tree, as JSON, owned by root. It used
     // to be a .js file in the app's own directory, handed to the app user and then
@@ -429,8 +428,7 @@ async function deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb 
     // app had running could rewrite it in between. JSON is read, never run, and
     // the app cannot reach this folder at all.
     const ecosystemPath = appConfigFile(app.slug, 'pm2.json');
-    fs.rmSync(ecosystemPath, { force: true });
-    fs.writeFileSync(ecosystemPath, JSON.stringify({ apps: [appCfg] }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    start.writePm2File(ecosystemPath, appCfg);
     // The old in-tree config held the app's secrets in a file the app owns.
     for (const old of ['ecosystem.config.js', 'ecosystem.config.cjs']) fs.rmSync(path.join(apiPath, old), { force: true });
 
@@ -442,9 +440,7 @@ async function deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb 
     }
 
     await appendLog(`(Re)starting PM2 process "${app.slug}"${ids ? ` as ${appUser}` : ''}`);
-    try { exec(`pm2 delete ${app.slug} 2>&1`); } catch { /* not running yet */ }
-    await appendLog(exec(`pm2 start "${ecosystemPath}" 2>&1`) || 'started');
-    try { exec('pm2 save 2>&1'); } catch { /* ignore */ } // #5: persist for resurrect on restart
+    await appendLog(start.startPm2(app.slug, ecosystemPath) || 'started');
   } else if (ids) {
     try { exec(`chmod 700 "${repoDir}"`); } catch { /* best effort */ }
   }
@@ -454,6 +450,7 @@ async function deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb 
     await appendLog('Publishing frontend');
     publishFrontend();
   }
+  return { hasServer: !!serverSrc };
 }
 
 let _useradd;
@@ -502,11 +499,9 @@ async function deployDocker(app, deployRoot, env, { appendLog, setStatus, commit
   const apiPath = path.join(config.paths.apps, app.slug);
   fs.mkdirSync(apiPath, { recursive: true });
   // Kept out of the app's folder, which the file browser reads.
-  const envFile = appConfigFile(app.slug, 'docker.env');
+  const envFile = start.envFileFor(app);
   fs.rmSync(path.join(apiPath, '.docker.env'), { force: true });
-  fs.rmSync(envFile, { force: true });
-  const envText = Object.entries(env).map(([k, v]) => `${k}=${String(v).replace(/\n/g, ' ')}`).join('\n') + '\n';
-  fs.writeFileSync(envFile, envText, { flag: 'wx', mode: 0o600 });
+  start.writeEnvFile(envFile, env);
 
   const name = `app-${app.slug}`;
   // Ask Docker which network we are on rather than trusting a configured name —
@@ -515,21 +510,8 @@ async function deployDocker(app, deployRoot, env, { appendLog, setStatus, commit
   const network = await require('./network').resolveDockerNetwork();
   try { exec(`docker rm -f ${name} 2>&1`); } catch { /* not running */ }
   await appendLog(`docker run ${name} on network ${network}`);
-  await appendLog(exec(
-    // no-new-privileges stops setuid binaries in the image from raising privileges;
-    // the pid cap stops a fork bomb from taking the host down with it.
-    `docker run -d --name ${name} --network ${network} --restart unless-stopped`
-    + ` ${require('../lib/isolation').dockerLimitArgs(app).join(' ')}`
-    + ` --security-opt no-new-privileges --pids-limit 1024`
-    // NET_RAW lets a process forge packets on the shared network (ARP spoofing
-    // toward the api and runner); MKNOD and AUDIT_WRITE are not needed by apps.
-    // The rest of Docker's defaults stay, since many images switch users at start.
-    + ' --cap-drop NET_RAW --cap-drop MKNOD --cap-drop AUDIT_WRITE'
-    // Container logs are otherwise kept forever, and an app that logs a lot fills
-    // the disk for everyone.
-    + ' --log-opt max-size=10m --log-opt max-file=3'
-    + ` --env-file "${envFile}" "${tag}" 2>&1`
-  ) || 'container started');
+  await appendLog(execFileSync('docker', start.dockerRunArgs(app, { network, image: tag }),
+    { encoding: 'utf8', timeout: config.deploy.buildTimeoutMs }).trim() || 'container started');
 }
 
 // ── health probe (unified) ─────────────────────────────────────────────────────

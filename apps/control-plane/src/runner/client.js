@@ -42,6 +42,7 @@ const runner = {
   status: (slug) => call('GET', `/apps/${slug}/status`),
   statusAll: () => call('GET', '/apps/status-all'),
   restart: (slug) => call('POST', `/apps/${slug}/restart`),
+  envPending: (slug) => call('GET', `/apps/${slug}/env/pending`),
   stop: (slug) => call('POST', `/apps/${slug}/stop`),
   execEnabled: (slug) => call('GET', `/apps/${slug}/exec/enabled`),
   // Streamed, not buffered: the point of a terminal is watching output arrive.

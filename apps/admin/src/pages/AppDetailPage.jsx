@@ -39,11 +39,36 @@ function formatMemory(bytes) {
   return `${Math.round(bytes / 1024 / 1024)}MB`;
 }
 
+// Saved variables the running app does not have yet. A process gets its
+// variables when it starts, so until then it goes on with the old ones.
+function PendingEnv({ pending, stopped, busy, onRestart }) {
+  const restart = stopped ? [] : pending.restart || [];
+  const rebuild = pending.rebuild || [];
+  if (!restart.length && !rebuild.length) return null;
+  return (
+    <div className="rcard warn pending-env" role="status">
+      <span className="led warn" />
+      <div>
+        {restart.length > 0 && (
+          <p><b>{restart.join(', ')} changed since this app last started.</b> The app has the old {restart.length === 1 ? 'value' : 'values'} until it restarts.</p>
+        )}
+        {rebuild.length > 0 && (
+          <p><b>{rebuild.join(', ')} changed since this app was last built.</b> {rebuild.length === 1 ? 'It is' : 'They are'} compiled in, so the change needs a deploy.</p>
+        )}
+      </div>
+      {restart.length > 0 && (
+        <button className="primary" onClick={onRestart} disabled={busy}>{busy ? 'Restarting…' : 'Restart Now'}</button>
+      )}
+    </div>
+  );
+}
+
 export default function AppDetailPage() {
   const { slug } = useParams();
   const [app, setApp] = useState(null);
   const [missingRequired, setMissingRequired] = useState([]);
   const [procStatus, setProcStatus] = useState(null);
+  const [pending, setPending] = useState({ restart: [], rebuild: [] });
   const [activeTab, setActiveTab] = useState('deploys');
   const [error, setError] = useState('');
   const [action, setAction] = useState(null);   // result of the last restart/stop
@@ -60,6 +85,13 @@ export default function AppDetailPage() {
     } catch (err) {
       setError(err.message);
     }
+    loadPending();
+  }
+
+  // Variables saved since the app last started. Asked with the status as well,
+  // so a change made from the CLI shows here too.
+  async function loadPending() {
+    try { setPending(await api.getPendingEnv(slug)); } catch { /* no permission to read variables */ }
   }
 
   async function loadStatus() {
@@ -83,7 +115,7 @@ export default function AppDetailPage() {
 
   // Refresh status periodically
   useEffect(() => {
-    const interval = setInterval(loadStatus, 10000);
+    const interval = setInterval(() => { loadStatus(); loadPending(); }, 10000);
     return () => clearInterval(interval);
   }, [slug]);
 
@@ -95,13 +127,14 @@ export default function AppDetailPage() {
     setError('');
     setAction({ busy: true, text: 'Restarting…' });
     try {
-      await api.restartApp(slug);
+      const done = await api.restartApp(slug);
+      loadPending();
       await new Promise((r) => setTimeout(r, 1500));
       const after = await api.getAppStatus(slug).catch(() => null);
       setProcStatus(after);
       const state = after && after.status;
       setAction(state === 'online'
-        ? { busy: false, ok: true, text: `Running (pid ${after.pid})` }
+        ? { busy: false, ok: true, text: `Running${after.pid ? ` (pid ${after.pid})` : ''}${done.loaded?.length ? `. New values loaded: ${done.loaded.join(', ')}` : ''}${done.reloaded === false ? '. It still has the variables from its last deploy: deploy it once on this version of Astrodock, and a restart will load new ones' : ''}` }
         : { busy: false, ok: false, text: state === 'errored'
           ? `Restarted, but the process is errored after ${after.restarts || 0} restart(s) — see Logs`
           : `Restarted, but the process is ${state || 'not reporting'} — see Logs` });
@@ -216,6 +249,8 @@ export default function AppDetailPage() {
       </div>
 
       {error && <div className="error">{error}</div>}
+
+      <PendingEnv pending={pending} stopped={procStatus?.status === 'stopped'} busy={action?.busy} onRestart={handleRestart} />
 
       <div className="tabs">
         {tabs.map(tab => (

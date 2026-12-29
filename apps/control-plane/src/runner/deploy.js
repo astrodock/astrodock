@@ -90,4 +90,4 @@ async function failInterruptedDeploys() {
   return rows;
 }
 
-module.exports = { runDeploy, failInterruptedDeploys };
+module.exports = { runDeploy, failInterruptedDeploys, ACTIVE };

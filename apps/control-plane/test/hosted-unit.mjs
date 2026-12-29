@@ -12,6 +12,7 @@ const CP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(path.join(CP, 'server.js'));
 process.env.ASTRODOCK_BASE_DOMAIN ||= 'example.test';
 process.env.ASTRODOCK_TLS_MODE ||= 'off';
+process.env.ASTRODOCK_APP_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'astrodock-hosted-'));
 
 let passed = 0, failed = 0;
 function test(name, fn) {
@@ -100,16 +101,20 @@ test('the build container has internet only, and is capped', () => {
   assert.match(src, /'--pids-limit', '4096'/);
 });
 test('the runtime container is capped, has no capabilities, and gets env from a file', () => {
-  const src = fs.readFileSync(CP + '/src/runner/node-container.js', 'utf8');
-  const run = /docker\(\['run', '-d'[\s\S]*?\]\);/.exec(src);
-  assert.ok(run, 'could not find the docker run');
-  for (const want of ['dockerLimitArgs(app)', "'--cap-drop', 'ALL'", "'--security-opt', 'no-new-privileges'", "'--env-file', envFile", "'--init'"]) {
-    assert.ok(run[0].includes(want), `missing ${want}`);
+  const { dockerRunArgs, envFileFor } = require(CP + '/src/runner/app-start.js');
+  const app = { slug: 'notes', runtimeType: 'node', nodeIsolation: 'container' };
+  const args = dockerRunArgs(app, { network: 'net', image: 'app-notes:abc' }).join(' ');
+  for (const want of ['--memory ', '--cpus ', '--cap-drop ALL', '--security-opt no-new-privileges', '--pids-limit 1024', `--env-file ${envFileFor(app)} app-notes:abc`, '--init', '--network net']) {
+    assert.ok(args.includes(want), `missing ${want}`);
   }
+  assert.match(fs.readFileSync(CP + '/src/runner/node-container.js', 'utf8'), /docker\(start\.dockerRunArgs\(app,/);
 });
 test('Dockerfile apps get the same caps', () => {
-  const src = fs.readFileSync(CP + '/src/runner/deploy-worker.js', 'utf8');
-  assert.match(src, /dockerLimitArgs\(app\)\.join\(' '\)/);
+  const { dockerRunArgs } = require(CP + '/src/runner/app-start.js');
+  const args = dockerRunArgs({ slug: 'notes', runtimeType: 'docker' }, { network: 'net', image: 'app-notes:abc' }).join(' ');
+  for (const want of ['--memory ', '--cpus ', '--cap-drop NET_RAW', '--security-opt no-new-privileges', '--pids-limit 1024']) assert.ok(args.includes(want), `missing ${want}`);
+  assert.ok(!args.includes('--cap-drop ALL'), 'many images switch users at start');
+  assert.match(fs.readFileSync(CP + '/src/runner/deploy-worker.js', 'utf8'), /start\.dockerRunArgs\(app,/);
 });
 
 console.log('\ntraffic');

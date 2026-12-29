@@ -8,10 +8,11 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const express = require('express');
-const { eq } = require('drizzle-orm');
+const { and, eq, inArray } = require('drizzle-orm');
 const config = require('../config');
 const { db, schema } = require('../db');
-const { runDeploy, failInterruptedDeploys } = require('./deploy');
+const { runDeploy, failInterruptedDeploys, ACTIVE } = require('./deploy');
+const appStart = require('./app-start');
 const pc = require('./process-control');
 const { provisionStorage, dropStorage } = require('../provision/storage');
 const { startHealthChecker } = require('./health');
@@ -44,6 +45,8 @@ async function loadApp(slug) {
   const rows = await db.select().from(schema.apps).where(eq(schema.apps.slug, slug)).limit(1);
   return rows[0] || null;
 }
+
+const loadEnvVars = (a) => db.select().from(schema.appEnvVars).where(eq(schema.appEnvVars.appId, a.id));
 
 function handleDeployError(res, err) {
   if (err.status === 422 && err.missing) return res.status(422).json({ error: err.message, missing: err.missing, deploymentId: err.deployment?.id });
@@ -101,7 +104,17 @@ app.get('/apps/:slug/status', async (req, res) => {
 });
 app.post('/apps/:slug/restart', async (req, res) => {
   const a = await loadApp(req.params.slug); if (!a) return res.status(404).json({ error: 'App not found' });
-  try { pc.restart(a); res.json({ message: 'restarted' }); } catch (e) { res.status(500).json({ error: e.message }); }
+  try {
+    const rows = await db.select({ id: schema.deployments.id }).from(schema.deployments)
+      .where(and(eq(schema.deployments.appSlug, a.slug), inArray(schema.deployments.status, ACTIVE))).limit(1);
+    if (rows.length) return res.status(409).json({ error: 'A deploy is in progress for this app. It starts the app with the current variables when it finishes.' });
+    res.json({ message: 'restarted', ...await appStart.restartApp(a, await loadEnvVars(a)) });
+  } catch (e) { res.status(e.status || 500).json({ error: e.message, missing: e.missing }); }
+});
+// Variables saved since the app last started: names only, never values.
+app.get('/apps/:slug/env/pending', async (req, res) => {
+  const a = await loadApp(req.params.slug); if (!a) return res.status(404).json({ error: 'App not found' });
+  try { res.json(appStart.pendingEnv(a, await loadEnvVars(a))); } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.post('/apps/:slug/stop', async (req, res) => {
   const a = await loadApp(req.params.slug); if (!a) return res.status(404).json({ error: 'App not found' });

@@ -384,7 +384,7 @@ router.post('/:slug/rotate-secret', requirePermission('apps:write'), async (req,
   if (!app) return res.status(404).json({ error: 'App not found' });
   const appSecret = generateAppSecret();
   await db.update(schema.apps).set({ appSecret: encryptSecret(appSecret), updatedAt: new Date() }).where(eq(schema.apps.id, app.id));
-  res.json({ appSecret, note: 'Redeploy the app for the new secret to take effect.' });
+  res.json({ appSecret, note: 'Restart the app for the new secret to take effect.' });
 });
 
 // ── provisioning ────────────────────────────────────────────────────────────────
@@ -605,6 +605,15 @@ router.get('/:slug/env', requirePermission('env:read'), async (req, res) => {
   res.json({ envVars: envVars.map(serializeEnvVar), missingRequired: computeMissingRequired(app, envVars) });
 });
 
+// Variables saved since the app last started, by name. An app that has never been
+// deployed, or a runner that cannot be reached, has nothing to report.
+router.get('/:slug/env/pending', requirePermission('env:read'), async (req, res) => {
+  const app = await getAppBySlug(req.params.slug);
+  if (!app) return res.status(404).json({ error: 'App not found' });
+  const r = await runner.envPending(app.slug).catch(() => null);
+  res.json(r && r.status === 200 ? r.body : { restart: [], rebuild: [] });
+});
+
 // Set a value (works for declared + reserved rows; creates an ad-hoc declared row if new).
 router.put('/:slug/env/:key', requirePermission('env:write'), async (req, res) => {
   const { value, secret } = req.body || {};
@@ -724,6 +733,7 @@ router.post('/:slug/restart', requirePermission('runtime:write'), async (req, re
   if (!app) return res.status(404).json({ error: 'App not found' });
   const r = await runner.restart(app.slug).catch((e) => ({ status: e.status || 503, body: { error: e.message } }));
   const ok = r.status === 200;
+  const loaded = (ok && r.body && r.body.loaded) || [];
   // The state a moment later is the part worth keeping: an errored process
   // reports a successful restart and then dies again.
   const after = ok ? await runner.status(app.slug).catch(() => null) : null;
@@ -732,10 +742,10 @@ router.post('/:slug/restart', requirePermission('runtime:write'), async (req, re
     severity: ok ? 'info' : 'warning',
     ...actorFromAuth(req.auth), ip: req.ip, appSlug: app.slug, targetType: 'app', targetId: app.slug,
     message: ok
-      ? `Restart requested — process ${(after && after.body && after.body.status) || 'state unknown'}`
+      ? `Restart requested — process ${(after && after.body && after.body.status) || 'state unknown'}${loaded.length ? `. New values loaded: ${loaded.join(', ')}` : ''}`
       : `Restart failed: ${(r.body && r.body.error) || r.status}`
   }).catch(() => {});
-  res.status(r.status).json(ok ? { message: 'Process restarted' } : r.body);
+  res.status(r.status).json(ok ? { message: 'Process restarted', reloaded: r.body.reloaded !== false, loaded, rebuild: r.body.rebuild || [] } : r.body);
 });
 
 router.post('/:slug/stop', requirePermission('runtime:write'), async (req, res) => {
