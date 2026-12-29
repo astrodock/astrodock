@@ -11,7 +11,7 @@ const express = require('express');
 const { eq } = require('drizzle-orm');
 const config = require('../config');
 const { db, schema } = require('../db');
-const { runDeploy } = require('./deploy');
+const { runDeploy, failInterruptedDeploys } = require('./deploy');
 const pc = require('./process-control');
 const { provisionStorage, dropStorage } = require('../provision/storage');
 const { startHealthChecker } = require('./health');
@@ -314,6 +314,9 @@ async function start() {
   const { applyBootstrapSettings } = require('../lib/settings');
   await applyBootstrapSettings().catch(() => {});
   setInterval(() => { applyBootstrapSettings().catch(() => {}); }, BOOTSTRAP_REFRESH_MS).unref();
+  await failInterruptedDeploys()
+    .then((rows) => { if (rows.length) console.log(`[runner] marked ${rows.length} interrupted deploy(s) as failed: ${rows.map((r) => r.appSlug).join(', ')}`); })
+    .catch((err) => console.error('[runner] could not clear interrupted deploys:', err.message));
   startHealthChecker(); // the runner owns app health (it can probe + read pm2/docker)
   startBackupScheduler(); // the runner owns the Docker socket + backups volume
   app.listen(config.runnerPort, () => console.log(`Astrodock runner listening on :${config.runnerPort}`));

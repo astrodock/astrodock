@@ -2,7 +2,7 @@
 
 const { fork } = require('child_process');
 const path = require('path');
-const { eq } = require('drizzle-orm');
+const { eq, inArray } = require('drizzle-orm');
 const config = require('../config');
 const { db, schema } = require('../db');
 const { computeMissingRequired } = require('../lib/env-compute');
@@ -68,4 +68,26 @@ async function runDeploy(app, { trigger = 'manual', commitHash = '', commitMessa
   return deployment;
 }
 
-module.exports = { runDeploy };
+const ACTIVE = ['pending', 'cloning', 'building', 'deploying'];
+
+// Deploys that were running when the runner stopped. Their workers lived in this
+// container and died with it, so nothing will ever finish them, and an app with
+// an unfinished deploy refuses every new one. Called once, as the runner starts.
+async function failInterruptedDeploys() {
+  const message = 'Interrupted: the server or Astrodock restarted during this deploy. What was live before still is. Deploy again when ready.';
+  const rows = await db.update(schema.deployments)
+    .set({ status: 'failed', error: message, finishedAt: new Date() })
+    .where(inArray(schema.deployments.status, ACTIVE))
+    .returning({ id: schema.deployments.id, appSlug: schema.deployments.appSlug });
+  const { emitEvent } = require('../lib/events');
+  for (const d of rows) {
+    await emitEvent({
+      category: 'deploy', type: 'deploy.failed', severity: 'critical',
+      appSlug: d.appSlug, targetType: 'app', targetId: d.appSlug,
+      message: `Deploy of ${d.appSlug} was interrupted by a restart`, meta: { deploymentId: d.id, interrupted: true }
+    }).catch(() => {});
+  }
+  return rows;
+}
+
+module.exports = { runDeploy, failInterruptedDeploys };

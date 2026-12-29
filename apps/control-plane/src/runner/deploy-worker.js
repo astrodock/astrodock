@@ -16,6 +16,7 @@ const { emitEvent } = require('../lib/events');
 const processControl = require('./process-control');
 const { maskSecrets, platformSecretValues } = require('./app-ops');
 const appUsers = require('./app-user');
+const guard = require('./build-guard');
 const { appConfigFile } = appUsers;
 
 function exec(cmd, opts = {}) {
@@ -108,6 +109,10 @@ async function run() {
     const missing = computeMissingRequired(app, envVars);
     if (missing.length) throw new Error(`Missing required variables: ${missing.map((m) => m.key).join(', ')}`);
 
+    // Before anything is touched: is there room to build at all?
+    const room = guard.plan(app);
+    if (room.note) await appendLog(room.note);
+
     const repoDir = path.join(config.paths.repos, app.slug);
     fs.mkdirSync(config.paths.repos, { recursive: true });
 
@@ -184,11 +189,11 @@ async function run() {
     if (app.runtimeType === 'docker') {
       await deployDocker(app, deployRoot, env, { appendLog, setStatus, commitHash });
     } else if (config.deploy.nodeRuntime === 'container') {
-      containerNode = await require('./node-container').deployNodeContainer(app, deployRoot, env, { appendLog, setStatus, commitHash });
+      containerNode = await require('./node-container').deployNodeContainer(app, deployRoot, env, { appendLog, setStatus, commitHash, buildMb: room.capMb });
       // Status and the probe below look at the container from here on.
       app.nodeIsolation = 'container';
     } else {
-      await deployNode(app, deployRoot, env, { appendLog, setStatus });
+      await deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb: room.capMb });
       app.nodeIsolation = 'pm2';
     }
 
@@ -261,7 +266,7 @@ async function run() {
 }
 
 // ── Node buildpack ───────────────────────────────────────────────────────────
-async function deployNode(app, deployRoot, env, { appendLog, setStatus }) {
+async function deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb }) {
   await setStatus('building');
 
   const repoDir = path.join(config.paths.repos, app.slug);
@@ -332,9 +337,9 @@ async function deployNode(app, deployRoot, env, { appendLog, setStatus }) {
       : `npm install${prod ? ' --omit=dev' : ' --include=dev'}`;
   };
   // Run an app-supplied command (install/build) as the unprivileged app user, with the
-  // scrubbed build env. execFileSync({uid,gid}) avoids any su/shell-quoting pitfalls.
-  function runAsApp(cwd, command) {
-    return execFileSync('sh', ['-c', command], { encoding: 'utf8', timeout: 300000, cwd, env: buildEnv, ...(ids || {}) });
+  // scrubbed build env, within its share of the server's memory (build-guard.js).
+  function runAsApp(cwd, command, label) {
+    return guard.runGuarded(command, { cwd, env: buildEnv, ids, capMb: buildMb, timeoutMs: config.deploy.buildTimeoutMs, label });
   }
   // Copies OUT of the app's tree run as the app user too. The app owns that tree
   // and can swap a folder for a link between a check and a copy; as root, the
@@ -354,9 +359,9 @@ async function deployNode(app, deployRoot, env, { appendLog, setStatus }) {
   // frontend
   if (appSrc) {
     await appendLog('Installing frontend deps…');
-    await appendLog(runAsApp(appSrc, `${installCmd(appSrc, false)} 2>&1`) || 'deps installed');
+    await appendLog(await runAsApp(appSrc, `${installCmd(appSrc, false)} 2>&1`, 'Installing frontend deps') || 'deps installed');
     await appendLog(`Building frontend (${app.buildCommand})…`);
-    await appendLog(runAsApp(appSrc, `${app.buildCommand} 2>&1`) || 'build complete');
+    await appendLog(await runAsApp(appSrc, `${app.buildCommand} 2>&1`, 'The frontend build') || 'build complete');
 
     let distDir = path.join(appSrc, 'dist');
     const staticPath = path.join(config.paths.static, app.slug);
@@ -407,7 +412,7 @@ async function deployNode(app, deployRoot, env, { appendLog, setStatus }) {
     rsyncAsApp(['-a', '--safe-links', '--delete', '--exclude=.env', '--exclude=node_modules', `${serverReal}/`, `${apiPath}/`]);
     if (ids) { try { exec(`chown -R ${appUser}:${appUser} "${apiPath}"`); } catch { /* best effort */ } }
     await appendLog('Installing server deps…');
-    await appendLog(runAsApp(apiPath, `${installCmd(apiPath, true)} 2>&1`) || 'server deps installed');
+    await appendLog(await runAsApp(apiPath, `${installCmd(apiPath, true)} 2>&1`, 'Installing server deps') || 'server deps installed');
 
     // PM2 ecosystem with the RUNTIME env. Blank any platform-only ASTRODOCK_* not in the
     // app's env so the runner's own secrets never leak into the running process either.

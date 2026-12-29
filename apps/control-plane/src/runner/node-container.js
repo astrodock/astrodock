@@ -86,7 +86,7 @@ function buildScripts({ appRel, serverRel, buildCommand, installs }) {
   return { root, build: steps.join('\n') + '\n' };
 }
 
-async function deployNodeContainer(app, deployRoot, env, { appendLog, setStatus, commitHash }) {
+async function deployNodeContainer(app, deployRoot, env, { appendLog, setStatus, commitHash, buildMb }) {
   await setStatus('building');
   const { appRel, serverRel } = layout(deployRoot);
   if (!appRel && !serverRel) await appendLog('WARNING: no app/ or server/ (or standalone server.js/package.json) found');
@@ -107,9 +107,9 @@ async function deployNodeContainer(app, deployRoot, env, { appendLog, setStatus,
   fs.writeFileSync(path.join(work, 'astrodock-root.sh'), scripts.root, { mode: 0o644 });
   fs.writeFileSync(path.join(work, 'astrodock-build.sh'), scripts.build, { mode: 0o644 });
 
-  // A build gets more memory than the app it builds: bundlers are hungry. Still capped.
+  // buildMb, the build's own cap, comes from build-guard.js: more than the app
+  // gets to run, and never more than the server has free.
   const caps = limitsFor(app);
-  const buildMb = Math.min(Math.max(caps.memoryMb, 2048), caps.max.memoryMb);
 
   try {
     try { docker(['rm', '-f', build]); } catch { /* none left over */ }
@@ -135,6 +135,9 @@ async function deployNodeContainer(app, deployRoot, env, { appendLog, setStatus,
     if (output) await appendLog(output.slice(-64 * 1024));
     const exitCode = parseInt(docker(['inspect', build, '--format', '{{.State.ExitCode}}']), 10);
     if (run.error) throw new Error(`build did not finish: ${run.error.message}`);
+    if (docker(['inspect', build, '--format', '{{.State.OOMKilled}}']) === 'true') {
+      throw new Error(`The build was stopped: it used all of the ${buildMb} MB it was allowed. The apps on this server were not affected.`);
+    }
     if (exitCode !== 0) throw new Error(`build failed (exit ${exitCode})`);
 
     // Frontend: out of the container and into a staging folder. Links are dropped

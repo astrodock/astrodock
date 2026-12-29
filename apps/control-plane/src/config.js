@@ -211,6 +211,8 @@ const config = {
   limits: {
     memoryMbDefault: int(process.env.ASTRODOCK_APP_MEMORY_MB, 512),
     memoryMbMax: int(process.env.ASTRODOCK_APP_MEMORY_MB_MAX, machineLimits().memoryMbMax),
+    // The most one build may use. 0 follows the maximum above. See runner/build-guard.js.
+    buildMemoryMb: int(process.env.ASTRODOCK_BUILD_MEMORY_MB, 0),
     cpuMillisDefault: int(process.env.ASTRODOCK_APP_CPU_MILLIS, 1000),
     cpuMillisMax: int(process.env.ASTRODOCK_APP_CPU_MILLIS_MAX, machineLimits().cpuMillisMax)
   },
