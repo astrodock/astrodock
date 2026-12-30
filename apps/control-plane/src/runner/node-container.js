@@ -211,7 +211,7 @@ async function deployNodeContainer(app, deployRoot, env, { appendLog, setStatus,
       await appendLog('Publishing frontend');
       publishFrontend();
     }
-    return { hasServer: !!serverRel };
+    return { hasServer: !!serverRel, published: !!publishFrontend };
   } finally {
     try { docker(['rm', '-f', build]); } catch { /* already gone */ }
     fs.rmSync(work, { recursive: true, force: true });

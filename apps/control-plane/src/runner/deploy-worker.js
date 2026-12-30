@@ -187,6 +187,7 @@ async function run() {
     // them that way (runner/node-container.js). Null for the other two paths.
     let containerNode = null;
     let hasServer = true;
+    let published = false;
     const wasContainer = app.nodeIsolation === 'container';
     if (app.runtimeType === 'docker') {
       await deployDocker(app, deployRoot, env, { appendLog, setStatus, commitHash });
@@ -194,43 +195,17 @@ async function run() {
       containerNode = await require('./node-container').deployNodeContainer(app, deployRoot, env, { appendLog, setStatus, commitHash, buildMb: room.capMb });
       // Status and the probe below look at the container from here on.
       app.nodeIsolation = 'container';
-      hasServer = containerNode.hasServer;
+      ({ hasServer, published } = containerNode);
     } else {
-      ({ hasServer } = await deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb: room.capMb }));
+      ({ hasServer, published } = await deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb: room.capMb }));
       app.nodeIsolation = 'pm2';
     }
     // Which variables this build could have used, so a later change to one of
     // them can say it needs another deploy (runner/app-start.js).
     try { start.recordBuild(app, env, { hasServer }); } catch (e) { await appendLog(`(note) could not record the build's variables: ${e.message}`); }
 
-    // Health probe, then the question the probe cannot answer.
-    //
-    // The probe only asks whether *something* replies on the app's URL. A
-    // previous instance that PM2 has lost track of replies perfectly well, so
-    // a deploy could copy new code, watch the new process die on EADDRINUSE,
-    // get a cheerful 200 from the old one, and report success. That happened
-    // six times in a row before anyone noticed the running code was weeks old.
-    //
-    // So the supervisor gets asked too. If it says the process is errored, the
-    // deploy failed, whatever the HTTP answer was.
     await setStatus('deploying');
-    const healthy = await probe(app);
-    await appendLog(healthy
-      ? 'Health probe: app is responding'
-      : `Health probe: no response after ${PROBE_ATTEMPTS}s — the app may still be starting, or it is not listening on ASTRODOCK_PORT`);
-
-    if (app.runtimeType !== 'docker' && !(containerNode && !containerNode.hasServer)) {
-      const proc = await settledStatus(app);
-      const state = proc && proc.status;
-      if (state !== 'online') {
-        await appendLog(`Process is ${state} after ${proc.restarts || 0} restart(s) — the new code is not running.`);
-        if (healthy) {
-          await appendLog('Something is still answering on this address: an older instance is holding the port.');
-        }
-        throw new Error(`app process is ${state} after deploy`);
-      }
-      await appendLog(`Process online (pid ${proc.pid}, ${proc.restarts || 0} restart(s))`);
-    }
+    await verifyDeploy(app, { hasServer, published }, appendLog);
 
     if (containerNode) await require('./node-container').promote(app, appendLog);
     else if (app.runtimeType !== 'docker' && wasContainer) await require('./node-container').demote(app, appendLog);
@@ -450,7 +425,7 @@ async function deployNode(app, deployRoot, env, { appendLog, setStatus, buildMb 
     await appendLog('Publishing frontend');
     publishFrontend();
   }
-  return { hasServer: !!serverSrc };
+  return { hasServer: !!serverSrc, published: !!publishFrontend };
 }
 
 let _useradd;
@@ -512,6 +487,46 @@ async function deployDocker(app, deployRoot, env, { appendLog, setStatus, commit
   await appendLog(`docker run ${name} on network ${network}`);
   await appendLog(execFileSync('docker', start.dockerRunArgs(app, { network, image: tag }),
     { encoding: 'utf8', timeout: config.deploy.buildTimeoutMs }).trim() || 'container started');
+}
+
+// ── did it work ────────────────────────────────────────────────────────────────
+// Health probe, then the question the probe cannot answer.
+//
+// The probe only asks whether *something* replies on the app's URL. A
+// previous instance that PM2 has lost track of replies perfectly well, so
+// a deploy could copy new code, watch the new process die on EADDRINUSE,
+// get a cheerful 200 from the old one, and report success. That happened
+// six times in a row before anyone noticed the running code was weeks old.
+//
+// So the supervisor gets asked too. If it says the process is errored, the
+// deploy failed, whatever the HTTP answer was.
+//
+// An app with no server has no process to ask about: its files are the whole
+// deploy, so it worked if they were published and failed if there were none.
+async function verifyDeploy(app, { hasServer, published }, appendLog, checks = { probe, settledStatus }) {
+  const { probe, settledStatus } = checks;
+  if (!hasServer) {
+    if (!published) throw new Error('nothing was deployed: the app has no server, and no dist/ folder was built');
+    await appendLog('This app has no server, so there is no process to check');
+    return;
+  }
+
+  const healthy = await probe(app);
+  await appendLog(healthy
+    ? 'Health probe: app is responding'
+    : `Health probe: no response after ${PROBE_ATTEMPTS}s — the app may still be starting, or it is not listening on ASTRODOCK_PORT`);
+  if (app.runtimeType === 'docker') return;
+
+  const proc = await settledStatus(app);
+  const state = proc && proc.status;
+  if (state !== 'online') {
+    await appendLog(`Process is ${state} after ${(proc && proc.restarts) || 0} restart(s) — the new code is not running.`);
+    if (healthy) {
+      await appendLog('Something is still answering on this address: an older instance is holding the port.');
+    }
+    throw new Error(`app process is ${state} after deploy`);
+  }
+  await appendLog(`Process online (pid ${proc.pid}, ${proc.restarts || 0} restart(s))`);
 }
 
 // ── health probe (unified) ─────────────────────────────────────────────────────
@@ -584,4 +599,4 @@ if (require.main === module) {
   run().catch((err) => { console.error('deploy worker crashed:', err); process.exit(1); });
 }
 
-module.exports = { checkDeployInputs, SAFE };
+module.exports = { checkDeployInputs, verifyDeploy, SAFE };
